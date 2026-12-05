@@ -1,0 +1,504 @@
+// "Notiq Settings": its own normal window with a sidebar.
+import { Pal, Icon, Btn, Card, Field, Switch, Chip, ChipV } from "common.slint";
+
+export global Cfg {
+    in-out property <string> page: "robo";
+    in property <image> preview;
+    in property <string> version: "2.0.0";
+    // Robo
+    in-out property <string> name: "Notiq";
+    in property <string> eye: "mint";
+    in property <string> body: "cloud";
+    in property <string> outfit: "auto";
+    in property <[ChipV]> eyes;
+    in property <[ChipV]> bodies;
+    in property <[ChipV]> outfits;
+    in property <[ChipV]> moods;
+    in property <color> light-busy: #ff9a1f;
+    in property <color> light-done: #22e05a;
+    in property <color> light-error: #ff3b3b;
+    in property <string> palette: "classic";
+    in property <bool> seasonal: true;
+    in property <bool> faces: true;
+    in property <bool> blink: true;
+    in property <bool> dance: true;
+    in property <bool> sleep: true;
+    in property <int> sleep-min: 10;
+    in property <bool> startup: true;
+    in property <int> done-count;
+    in property <string> badges-text;
+    // General
+    in property <string> speed: "fast";
+    in property <bool> confetti: true;
+    in property <bool> chimes: true;
+    in property <bool> notify: true;
+    in property <int> warn-at: 80;
+    in property <string> pack: "classic";
+    in property <bool> volume-hud: true;
+    in property <bool> battery-warn: true;
+    in-out property <string> city;
+    in-out property <string> calendar-url;
+    in property <string> city-status;
+    in property <string> calendar-status;
+    in property <bool> test-mode;
+    // AI
+    in property <bool> claude-installed;
+    in property <bool> codex-installed;
+    in property <string> ai-status;
+    in property <string> buddy-ai: "claude";
+    in property <bool> claude-cli;
+    in property <bool> codex-cli;
+    // Music
+    in property <bool> spotify-connected;
+    in property <string> spotify-status;
+    // App
+    in property <bool> autostart;
+
+    callback set-bool(string, bool);
+    callback set-str(string, string);
+    callback action(string);
+}
+
+component Group inherits VerticalLayout {
+    in property <string> title;
+    spacing: 6px;
+    padding-bottom: 14px;
+    Text {
+        text: root.title;
+        color: Pal.sub;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    Card {
+        VerticalLayout {
+            padding: 4px;
+            @children
+        }
+    }
+}
+
+component Row inherits Rectangle {
+    in property <string> title;
+    in property <string> help;
+    min-height: 52px;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                color: white;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            if root.help != "": Text {
+                text: root.help;
+                color: Pal.label2;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 6px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            @children
+        }
+    }
+}
+
+component Toggle inherits Row {
+    in property <string> key;
+    in property <bool> value;
+    Switch {
+        y: 5px;
+        on: root.value;
+        toggled(v) => { Cfg.set-bool(root.key, v); }
+    }
+}
+
+component Chips inherits HorizontalLayout {
+    in property <[ChipV]> items;
+    in property <string> key;
+    spacing: 6px;
+    alignment: start;
+    for c in root.items: Chip {
+        text: c.label;
+        swatch: c.color;
+        on: c.on;
+        clicked => { Cfg.set-str(root.key, c.id); }
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> id;
+    in property <string> label;
+    in property <string> icon;
+    height: 34px;
+    border-radius: 9px;
+    background: Cfg.page == id ? #2c2c2e : ta.has-hover ? #1c1c1e : transparent;
+    Icon {
+        x: 10px;
+        y: 9px;
+        name: root.icon;
+        color: Cfg.page == root.id ? white : #8e8e93;
+        stroke-w: root.icon == "claude" ? 2.6 : 1.8;
+    }
+    Text {
+        x: 36px;
+        height: 34px;
+        vertical-alignment: center;
+        text: root.label;
+        color: Cfg.page == root.id ? white : #c7c7cc;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Cfg.page = root.id; }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    title: "Notiq Settings";
+    width: 820px;
+    height: 600px;
+    background: #000000;
+    default-font-family: "Segoe UI";
+
+    HorizontalLayout {
+        // sidebar
+        Rectangle {
+            width: 210px;
+            background: #0c0c0d;
+            VerticalLayout {
+                padding: 14px;
+                spacing: 4px;
+                Rectangle {
+                    height: 130px;
+                    Image {
+                        x: (parent.width - self.width) / 2;
+                        width: 112px;
+                        height: 123px;
+                        source: Cfg.preview;
+                    }
+                }
+                Text {
+                    text: Cfg.name;
+                    color: white;
+                    font-size: 16px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Notiq " + Cfg.version;
+                    color: Pal.label2;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                }
+                Rectangle { height: 12px; }
+                NavItem { id: "robo"; label: "Robo"; icon: "chat"; }
+                NavItem { id: "general"; label: "General"; icon: "gear"; }
+                NavItem { id: "ai"; label: "Claude & Codex"; icon: "claude"; }
+                NavItem { id: "music"; label: "Music"; icon: "music"; }
+                NavItem { id: "app"; label: "Notiq"; icon: "power"; }
+                Rectangle { }
+            }
+        }
+        // page
+        Flickable {
+            content-height: page.preferred-height;
+            page := VerticalLayout {
+                padding: 22px;
+                spacing: 4px;
+                alignment: start;
+
+                if Cfg.page == "robo": VerticalLayout {
+                    Group {
+                        title: "Name";
+                        Row {
+                            title: "What's his name?";
+                            help: "He says it when he says hi";
+                            nm := Field {
+                                width: 150px;
+                                text: Cfg.name;
+                                placeholder: "Notiq";
+                                accepted(t) => { Cfg.set-str("name", t); }
+                            }
+                            Btn {
+                                text: "Save";
+                                clicked => { Cfg.set-str("name", nm.text); }
+                            }
+                        }
+                    }
+                    Group {
+                        title: "Look";
+                        Row {
+                            title: "Eye colour";
+                            help: "When nothing is going on";
+                            Chips { items: Cfg.eyes; key: "eye"; }
+                        }
+                        Row {
+                            title: "Body colour";
+                            help: "Pick what suits him";
+                        }
+                        Rectangle {
+                            height: 70px;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Chips { items: [Cfg.bodies[0], Cfg.bodies[1], Cfg.bodies[2], Cfg.bodies[3], Cfg.bodies[4]]; key: "body"; }
+                                    Chips { items: [Cfg.bodies[5], Cfg.bodies[6], Cfg.bodies[7], Cfg.bodies[8], Cfg.bodies[9]]; key: "body"; }
+                                }
+                            }
+                        }
+                        Row {
+                            title: "Traffic-light eyes";
+                            help: "The colour for each state: working or a question, done, error";
+                            Chip { text: "Classic"; on: Cfg.palette == "classic"; clicked => { Cfg.set-str("palette", "classic"); } }
+                            Chip { text: "Soft"; on: Cfg.palette == "soft"; clicked => { Cfg.set-str("palette", "soft"); } }
+                            Chip { text: "Colour-blind"; on: Cfg.palette == "colorblind"; clicked => { Cfg.set-str("palette", "colorblind"); } }
+                        }
+                        Row {
+                            title: "Outfit";
+                            help: Cfg.done-count + " tasks done. Every outfit is unlocked in this version.";
+                            Chips { items: Cfg.outfits; key: "outfit"; }
+                        }
+                        Toggle { title: "Seasonal outfits"; help: "Santa hat, witch hat, orange crown on King's Day"; key: "seasonal"; value: Cfg.seasonal; }
+                    }
+                    Group {
+                        title: "Behaviour";
+                        Toggle { title: "Faces"; help: "Happy, sad, curious, focused"; key: "faces"; value: Cfg.faces; }
+                        Row {
+                            title: "See emotions";
+                            help: "Click one to see it";
+                        }
+                        Rectangle {
+                            height: 70px;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Chips { items: [Cfg.moods[0], Cfg.moods[1], Cfg.moods[2], Cfg.moods[3], Cfg.moods[4]]; key: "mood"; }
+                                    Chips { items: [Cfg.moods[5], Cfg.moods[6], Cfg.moods[7], Cfg.moods[8]]; key: "mood"; }
+                                }
+                            }
+                        }
+                        Toggle { title: "Blinking"; help: "He blinks now and then"; key: "blink"; value: Cfg.blink; }
+                        Toggle { title: "Dancing to music"; help: "Moves along when Spotify plays"; key: "dance"; value: Cfg.dance; }
+                        Toggle { title: "Sleep effect"; help: "Falls asleep when nothing happens"; key: "sleep"; value: Cfg.sleep; }
+                        Row {
+                            title: "Fall asleep after";
+                            help: "When nothing happens";
+                            Chip { text: "5 min"; on: Cfg.sleep-min == 5; clicked => { Cfg.set-str("sleepMin", "5"); } }
+                            Chip { text: "10 min"; on: Cfg.sleep-min == 10; clicked => { Cfg.set-str("sleepMin", "10"); } }
+                            Chip { text: "30 min"; on: Cfg.sleep-min == 30; clicked => { Cfg.set-str("sleepMin", "30"); } }
+                        }
+                        Toggle { title: "Startup animation"; help: "Wave and say \"hi\" at startup"; key: "startup"; value: Cfg.startup; }
+                    }
+                    Group {
+                        title: "Achievements";
+                        Row {
+                            title: Cfg.badges-text;
+                            help: "Finish Claude tasks, focus blocks and more to earn them";
+                        }
+                    }
+                }
+
+                if Cfg.page == "general": VerticalLayout {
+                    Group {
+                        title: "Animations";
+                        Row {
+                            title: "Speed";
+                            help: "How fast the island opens, closes and reacts";
+                            Chip { text: "Fast"; on: Cfg.speed == "fast"; clicked => { Cfg.set-str("speed", "fast"); } }
+                            Chip { text: "Normal"; on: Cfg.speed == "normal"; clicked => { Cfg.set-str("speed", "normal"); } }
+                        }
+                        Toggle { title: "Confetti"; help: "For long tasks, finished focus and new outfits"; key: "confetti"; value: Cfg.confetti; }
+                    }
+                    Group {
+                        title: "Sounds & notifications";
+                        Toggle { title: "Traffic-light sounds"; help: "Ding when done, pling for a question, low for an error"; key: "chimes"; value: Cfg.chimes; }
+                        Row {
+                            title: "Sound pack";
+                            help: "How the traffic-light sounds sound (click to hear)";
+                            Chip { text: "Classic"; on: Cfg.pack == "classic"; clicked => { Cfg.set-str("pack", "classic"); } }
+                            Chip { text: "8-bit"; on: Cfg.pack == "8bit"; clicked => { Cfg.set-str("pack", "8bit"); } }
+                            Chip { text: "Soft"; on: Cfg.pack == "soft"; clicked => { Cfg.set-str("pack", "soft"); } }
+                            Chip { text: "Bells"; on: Cfg.pack == "bells"; clicked => { Cfg.set-str("pack", "bells"); } }
+                        }
+                        Toggle { title: "Windows notifications"; help: "Notification for done, question, focus and limit"; key: "notify"; value: Cfg.notify; }
+                        Row {
+                            title: "Warn at limit";
+                            help: "Notify when you used this much of your 5-hour limit";
+                            Chip { text: "70%"; on: Cfg.warn-at == 70; clicked => { Cfg.set-str("warnAt", "70"); } }
+                            Chip { text: "80%"; on: Cfg.warn-at == 80; clicked => { Cfg.set-str("warnAt", "80"); } }
+                            Chip { text: "90%"; on: Cfg.warn-at == 90; clicked => { Cfg.set-str("warnAt", "90"); } }
+                            Chip { text: "Never"; on: Cfg.warn-at == 0; clicked => { Cfg.set-str("warnAt", "0"); } }
+                        }
+                    }
+                    Group {
+                        title: "Island";
+                        Row {
+                            title: "Weather";
+                            help: Cfg.city-status;
+                            ct := Field {
+                                width: 160px;
+                                text: Cfg.city;
+                                placeholder: "E.g. Amsterdam";
+                                accepted(t) => { Cfg.set-str("city", t); }
+                            }
+                            Btn {
+                                text: "Save";
+                                clicked => { Cfg.set-str("city", ct.text); }
+                            }
+                        }
+                        Row {
+                            title: "Calendar";
+                            help: Cfg.calendar-status;
+                            cu := Field {
+                                width: 200px;
+                                text: Cfg.calendar-url;
+                                placeholder: "https://… .ics";
+                                accepted(t) => { Cfg.set-str("calendarUrl", t); }
+                            }
+                            Btn {
+                                text: "Save";
+                                clicked => { Cfg.set-str("calendarUrl", cu.text); }
+                            }
+                        }
+                        Toggle { title: "Volume bar"; help: "Show the volume in the island when you change it"; key: "volumeHud"; value: Cfg.volume-hud; }
+                        Toggle { title: "Battery warning"; help: "Laptop and Bluetooth (headphones, mouse) almost empty"; key: "batteryWarn"; value: Cfg.battery-warn; }
+                    }
+                    Group {
+                        title: "Testing";
+                        Toggle { title: "Test mode"; help: "Buttons to try everything without real Claude or music"; key: "testMode"; value: Cfg.test-mode; }
+                        if Cfg.test-mode: Rectangle {
+                            height: 76px;
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    Btn { text: "👋 Start up"; clicked => { Cfg.action("test:hello"); } }
+                                    Btn { text: "😴 Shut down"; clicked => { Cfg.action("test:bye"); } }
+                                    Btn { text: "🟠 Claude working"; clicked => { Cfg.action("test:busy"); } }
+                                    Btn { text: "❓ Claude asks"; clicked => { Cfg.action("test:question"); } }
+                                    Btn { text: "🟢 Claude done"; clicked => { Cfg.action("test:done"); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    Btn { text: "🔴 Claude error"; clicked => { Cfg.action("test:error"); } }
+                                    Btn { text: "⏱️ Focus 1 min"; clicked => { Cfg.action("test:focus"); } }
+                                    Btn { text: "🎉 Confetti"; clicked => { Cfg.action("test:party"); } }
+                                    Btn { text: "🧹 Stop everything"; clicked => { Cfg.action("test:clear"); } }
+                                }
+                            }
+                        }
+                        Row {
+                            title: "Reset everything";
+                            help: "Set all these choices back to default (Robo's name and look stay)";
+                            Btn { text: "Reset"; clicked => { Cfg.action("reset"); } }
+                        }
+                    }
+                }
+
+                if Cfg.page == "ai": VerticalLayout {
+                    Group {
+                        title: "Follow your AI live";
+                        Row {
+                            title: "Claude Code";
+                            help: Cfg.claude-installed ? "Connected: the island shows what it does and asks you before risky steps." : "Adds local hooks to ~/.claude/settings.json (backup made).";
+                            Btn {
+                                text: Cfg.claude-installed ? "Disconnect" : "Connect";
+                                bg: Cfg.claude-installed ? #2c2c2e : white;
+                                fg: Cfg.claude-installed ? white : black;
+                                hover-bg: Cfg.claude-installed ? #3a3a3c : #e5e5ea;
+                                clicked => { Cfg.action(Cfg.claude-installed ? "claude:uninstall" : "claude:install"); }
+                            }
+                        }
+                        Row {
+                            title: "Codex";
+                            help: Cfg.codex-installed ? "Connected: the island shows what Codex does." : "Adds local hooks to ~/.codex/hooks.json.";
+                            Btn {
+                                text: Cfg.codex-installed ? "Disconnect" : "Connect";
+                                bg: Cfg.codex-installed ? #2c2c2e : white;
+                                fg: Cfg.codex-installed ? white : black;
+                                hover-bg: Cfg.codex-installed ? #3a3a3c : #e5e5ea;
+                                clicked => { Cfg.action(Cfg.codex-installed ? "codex:uninstall" : "codex:install"); }
+                            }
+                        }
+                        if Cfg.ai-status != "": Row {
+                            title: Cfg.ai-status;
+                        }
+                    }
+                    Group {
+                        title: "Who answers when you talk to Robo";
+                        Row {
+                            title: "Robo's brain";
+                            help: Cfg.claude-cli || Cfg.codex-cli ? "Uses the CLI you are already logged in to. Same as in your terminal." : "Install Claude Code or Codex first.";
+                            Chip { text: "Claude Code"; on: Cfg.buddy-ai == "claude"; clicked => { Cfg.set-str("buddyAi", "claude"); } }
+                            Chip { text: "Codex"; on: Cfg.buddy-ai == "codex"; clicked => { Cfg.set-str("buddyAi", "codex"); } }
+                        }
+                    }
+                }
+
+                if Cfg.page == "music": VerticalLayout {
+                    Group {
+                        title: "Spotify";
+                        Row {
+                            title: Cfg.spotify-connected ? "Connected" : "Not connected";
+                            help: Cfg.spotify-status != "" ? Cfg.spotify-status : "Controls, a song progress line and switching where it plays.";
+                            Btn {
+                                text: Cfg.spotify-connected ? "Disconnect" : "Connect Spotify";
+                                bg: Cfg.spotify-connected ? #2c2c2e : #1ed760;
+                                fg: Cfg.spotify-connected ? white : black;
+                                hover-bg: Cfg.spotify-connected ? #3a3a3c : #3be477;
+                                clicked => { Cfg.action(Cfg.spotify-connected ? "spotify:disconnect" : "spotify:connect"); }
+                            }
+                        }
+                    }
+                }
+
+                if Cfg.page == "app": VerticalLayout {
+                    Group {
+                        title: "Notiq";
+                        Toggle { title: "Start with Windows"; help: "Notiq starts by itself when you turn on your PC"; key: "autostart"; value: Cfg.autostart; }
+                        Row {
+                            title: "Restart";
+                            help: "Closes Notiq and starts it again right away";
+                            Btn { text: "Restart"; clicked => { Cfg.action("restart"); } }
+                        }
+                        Row {
+                            title: "Quit";
+                            help: "Quits Notiq completely. Also possible via Robo next to the clock.";
+                            Btn { text: "Quit"; fg: #ff6961; clicked => { Cfg.action("quit"); } }
+                        }
+                    }
+                    Group {
+                        title: "Shortcuts";
+                        Row { title: "Ctrl + Alt + T"; help: "Open the island (also brings it back if it got lost)"; }
+                        Row { title: "Ctrl + Alt + 1 … 6"; help: "Home, Music, Claude, Focus, Clipboard, Note"; }
+                    }
+                    Group {
+                        title: "Privacy";
+                        Row {
+                            title: "Everything stays on your PC";
+                            help: "Claude Code and Codex status is read locally. Robo's answers come from the AI you connected. Spotify, weather and calendar talk directly to that service.";
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

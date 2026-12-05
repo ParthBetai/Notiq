@@ -1,0 +1,316 @@
+//! Win32 glue: island window styles + click-through region, a hidden message window
+//! (global hotkeys, tray icon + menu, clipboard listener, single-instance wake-up),
+//! balloon notifications, start-with-Windows, and a generated icon.
+use std::cell::RefCell;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::DataExchange::{AddClipboardFormatListener, COPYDATASTRUCT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// HWND of a Slint window (winit backend).
+pub fn hwnd_of(window: &slint::Window) -> Option<HWND> {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    window.with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(HWND(h.hwnd.get() as _)),
+        _ => None,
+    })?
+}
+
+/// Island: tool window (no taskbar / Alt-Tab), topmost, top-centre of the primary monitor.
+pub fn setup_island(hwnd: HWND, width_px: i32) {
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize));
+        place_island(hwnd, width_px);
+    }
+}
+
+pub fn place_island(hwnd: HWND, width_px: i32) {
+    unsafe {
+        let sw = GetSystemMetrics(SM_CXSCREEN);
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), (sw - width_px) / 2, 0, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
+pub fn bring_top(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
+/// Click-through: only these rounded rects (window px) receive the mouse; everything else falls through.
+pub fn set_region(hwnd: HWND, rects: &[(i32, i32, i32, i32, i32)]) {
+    unsafe {
+        let rgn = CreateRectRgn(0, 0, 0, 0);
+        for &(x, y, w, h, r) in rects {
+            let part = if r > 0 { CreateRoundRectRgn(x, y - r, x + w + 1, y + h + 1, r * 2, r * 2) } else { CreateRectRgn(x, y, x + w, y + h) };
+            CombineRgn(Some(rgn), Some(rgn), Some(part), RGN_OR);
+            let _ = DeleteObject(part.into());
+        }
+        // the system owns the region after this call
+        SetWindowRgn(hwnd, Some(rgn), true);
+    }
+}
+
+pub fn cursor() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
+pub fn window_origin(hwnd: HWND) -> (i32, i32) {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+    }
+    (r.left, r.top)
+}
+
+pub fn focus(hwnd: HWND) {
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+pub fn is_foreground(hwnd: HWND) -> bool {
+    unsafe { GetForegroundWindow() == hwnd }
+}
+
+// ---------------- message window ----------------
+
+pub const TRAY_MSG: u32 = WM_APP + 1;
+
+#[derive(Debug, Clone)]
+pub enum Event {
+    Hotkey(i32),
+    TrayClick,
+    TrayMenu(u32),
+    Clipboard,
+    Wake(String),
+}
+
+thread_local! {
+    static HANDLER: RefCell<Option<Box<dyn Fn(Event)>>> = RefCell::new(None);
+    static MSG_HWND: RefCell<HWND> = RefCell::new(HWND::default());
+}
+
+fn emit(e: Event) {
+    HANDLER.with(|h| {
+        if let Some(f) = h.borrow().as_ref() {
+            f(e)
+        }
+    });
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_HOTKEY => emit(Event::Hotkey(wp.0 as i32)),
+        WM_CLIPBOARDUPDATE => emit(Event::Clipboard),
+        WM_COMMAND => emit(Event::TrayMenu((wp.0 & 0xffff) as u32)),
+        WM_COPYDATA => {
+            let cds = &*(lp.0 as *const COPYDATASTRUCT);
+            let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+            emit(Event::Wake(String::from_utf8_lossy(bytes).into_owned()));
+            return LRESULT(1);
+        }
+        TRAY_MSG => match (lp.0 & 0xffff) as u32 {
+            WM_LBUTTONUP => emit(Event::TrayClick),
+            WM_RBUTTONUP | WM_CONTEXTMENU => emit(Event::TrayMenu(0)),
+            _ => {}
+        },
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+const CLASS: PCWSTR = w!("NotiqNativeMsg");
+
+/// Create the hidden window that receives hotkeys, tray and clipboard messages (main thread).
+pub fn create_message_window(handler: impl Fn(Event) + 'static) -> HWND {
+    HANDLER.with(|h| *h.borrow_mut() = Some(Box::new(handler)));
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: CLASS, ..Default::default() };
+        RegisterClassW(&wc);
+        // a real (hidden) top-level window rather than HWND_MESSAGE so FindWindow + tray menus work
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("Notiq"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst.into()), None).unwrap_or_default();
+        let _ = AddClipboardFormatListener(hwnd);
+        MSG_HWND.with(|m| *m.borrow_mut() = hwnd);
+        hwnd
+    }
+}
+
+/// Ctrl+Alt+T (id 100) and Ctrl+Alt+1..6 (ids 1..6).
+pub fn register_hotkeys(hwnd: HWND) {
+    unsafe {
+        let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+        let _ = RegisterHotKey(Some(hwnd), 100, mods, 'T' as u32);
+        for i in 1..=6 {
+            let _ = RegisterHotKey(Some(hwnd), i, mods, '0' as u32 + i as u32);
+        }
+    }
+}
+
+/// Single instance: returns false (after waking the running copy) if Notiq already runs.
+pub fn single_instance(args: &str) -> bool {
+    unsafe {
+        let _m = CreateMutexW(None, false, w!("Local\\NotiqNative.SingleInstance"));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(other) = FindWindowW(CLASS, None) {
+                let cds = COPYDATASTRUCT { dwData: 1, cbData: args.len() as u32, lpData: args.as_ptr() as *mut _ };
+                SendMessageW(other, WM_COPYDATA, Some(WPARAM(0)), Some(LPARAM(&cds as *const _ as isize)));
+            }
+            return false;
+        }
+        std::mem::forget(_m); // hold the mutex for the life of the process
+        true
+    }
+}
+
+// ---------------- tray icon ----------------
+
+fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, ..Default::default() }
+}
+
+fn copy_str(dst: &mut [u16], s: &str) {
+    for (d, c) in dst.iter_mut().zip(s.encode_utf16().chain(Some(0))) {
+        *d = c;
+    }
+    if let Some(last) = dst.last_mut() {
+        *last = 0;
+    }
+}
+
+pub fn tray_add(hwnd: HWND, icon: HICON) {
+    let mut d = tray_data(hwnd);
+    d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    d.uCallbackMessage = TRAY_MSG;
+    d.hIcon = icon;
+    copy_str(&mut d.szTip, "Notiq");
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_ADD, &d);
+    }
+}
+
+pub fn tray_remove(hwnd: HWND) {
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_DELETE, &tray_data(hwnd));
+    }
+}
+
+/// Windows notification (shown as a toast on Windows 10/11), from the tray icon.
+pub fn notify(hwnd: HWND, title: &str, body: &str) {
+    let mut d = tray_data(hwnd);
+    d.uFlags = NIF_INFO;
+    d.dwInfoFlags = NIIF_USER | NIIF_NOSOUND | NIIF_LARGE_ICON;
+    copy_str(&mut d.szInfoTitle, title);
+    copy_str(&mut d.szInfo, body);
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+    }
+}
+
+/// Pop up a menu at the cursor; returns the chosen id (0 = none). Items: (id, label, checked); id 0 = separator.
+pub fn popup_menu(hwnd: HWND, items: &[(u32, &str, bool)]) -> u32 {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return 0 };
+        for &(id, label, checked) in items {
+            if id == 0 {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            } else {
+                let text = wide(label);
+                let flags = if checked { MF_STRING | MF_CHECKED } else { MF_STRING };
+                let _ = AppendMenuW(menu, flags, id as usize, PCWSTR(text.as_ptr()));
+            }
+        }
+        let (x, y) = cursor();
+        let _ = SetForegroundWindow(hwnd);
+        let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, x, y, None, hwnd, None);
+        let _ = DestroyMenu(menu);
+        id.0 as u32
+    }
+}
+
+// ---------------- icon from pixels ----------------
+
+/// Build an HICON from premultiplied RGBA pixels (e.g. Robo rendered with tiny-skia).
+pub fn icon_from_rgba(rgba: &[u8], w: u32, h: u32) -> HICON {
+    unsafe {
+        let mut bgra = Vec::with_capacity(rgba.len());
+        for px in rgba.chunks_exact(4) {
+            bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+        }
+        let color = CreateBitmap(w as i32, h as i32, 1, 32, Some(bgra.as_ptr() as _));
+        let mask = CreateBitmap(w as i32, h as i32, 1, 1, None);
+        let info = ICONINFO { fIcon: true.into(), hbmMask: mask, hbmColor: color, ..Default::default() };
+        let icon = CreateIconIndirect(&info).unwrap_or_default();
+        let _ = DeleteObject(color.into());
+        let _ = DeleteObject(mask.into());
+        icon
+    }
+}
+
+pub fn set_window_icon(hwnd: HWND, icon: HICON) {
+    unsafe {
+        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon.0 as isize)));
+        SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(icon.0 as isize)));
+    }
+}
+
+// ---------------- start with Windows ----------------
+
+const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+
+pub fn autostart_get() -> bool {
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_READ, &mut key).is_err() {
+            return false;
+        }
+        let ok = RegQueryValueExW(key, w!("Notiq"), None, None, None, None).is_ok();
+        let _ = RegCloseKey(key);
+        ok
+    }
+}
+
+pub fn autostart_set(on: bool) {
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_WRITE, &mut key).is_err() {
+            return;
+        }
+        if on {
+            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+            let val = wide(&format!("\"{exe}\""));
+            let bytes = std::slice::from_raw_parts(val.as_ptr() as *const u8, val.len() * 2);
+            let _ = RegSetValueExW(key, w!("Notiq"), None, REG_SZ, Some(bytes));
+        } else {
+            let _ = RegDeleteValueW(key, w!("Notiq"));
+        }
+        let _ = RegCloseKey(key);
+    }
+}
+
+/// Start a fresh copy of ourselves (used by Restart), then the caller quits.
+pub fn restart() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).arg("--restarted").spawn();
+    }
+}
+
+
+

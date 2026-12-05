@@ -1,0 +1,13 @@
+[package]
+name = "nq-common"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Memory"]

@@ -1,0 +1,17 @@
+[package]
+name = "nq-hooks"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde.workspace = true
+# preserve_order: rewriting ~/.claude/settings.json must keep the user's key order (indexmap is already in the tree via slint).
+serde_json = { workspace = true, features = ["preserve_order"] }
+nq-common.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+  "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_System_Diagnostics_ToolHelp", "Win32_Security_Cryptography",
+]

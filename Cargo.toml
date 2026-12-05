@@ -1,0 +1,46 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3.5", default-features = false, features = ["native-tls-no-default", "json"] }
+windows = { version = "0.62" }
+nq-common = { path = "crates/nq-common" }
+
+[package]
+name = "notiq"
+version = "2.0.0"
+edition = "2021"
+description = "Notiq: a Dynamic Island for Windows (native Rust)"
+
+[dependencies]
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "software-renderer-systemfonts", "software-renderer-path", "unstable-winit-030"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+serde.workspace = true
+serde_json.workspace = true
+nq-common.workspace = true
+nq-hooks = { path = "crates/nq-hooks" }
+nq-spotify = { path = "crates/nq-spotify" }
+nq-extras = { path = "crates/nq-extras" }
+nq-buddy = { path = "crates/nq-buddy" }
+
+[dependencies.windows]
+workspace = true
+features = [
+  "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_Shell",
+  "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_System_Threading",
+  "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_Media_Audio",
+  "Win32_Media_Multimedia", "Win32_System_Registry", "Win32_Graphics_Dwm", "Win32_System_Com",
+]
+
+[build-dependencies]
+slint-build = "1.19.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

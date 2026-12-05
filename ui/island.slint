@@ -1,0 +1,1958 @@
+// The Dynamic Island: one transparent 860×320 window, island hanging from the top edge.
+import { Pal, Icon, Btn, Card, Field, StepV, OptionV, QuestionV, HistV, ProvV, FileV, ClipV, MsgV, DeviceV } from "common.slint";
+
+export global St {
+    // ---- island ----
+    in-out property <string> mode: "intro";      // intro | rest | compact | expanded | out
+    in-out property <string> view: "home";
+    in property <int> anim-ms: 190;
+    in property <float> intro: 0;                  // 0..1 during the intro
+    in property <float> jelly: 0;                  // island wobble
+    in property <bool> status-on;                  // a Claude/Codex state colour is active
+    in property <image> eyes;                      // Robo's island eyes (rest / compact)
+    in property <image> eyes-small;                // header mini eyes
+    in property <image> robo;                      // big Robo (pages)
+    in property <length> robo-w: 70px;
+    in property <length> robo-h: 77px;
+    in property <string> date-text: "Fri 4 Dec 2026";
+    in property <string> time-text: "14:05";
+    in-out property <bool> menu-open;
+    in-out property <bool> quit-armed;
+    in property <float> sound-volume: 0.5;
+    in property <int> sys-volume: 50;
+    in property <bool> sys-muted;
+    in property <bool> pointer-in;
+    in-out property <bool> typing: false;
+    // ---- compact row ----
+    in property <string> compact-kind: "eyes";     // eyes | message | volume | permission | ask | plan | attention | working | focus | music
+    in property <string> compact-lead;
+    in property <string> compact-right;
+    in property <color> compact-color: #d97757;
+    // ---- Claude / Codex ----
+    in property <[ProvV]> providers;
+    in property <string> ai-tab: "claudecode";
+    in property <string> ai-name: "Claude Code";
+    in property <color> ai-color: #d97757;
+    in property <bool> ai-installed;
+    in property <string> ai-state: "idle";
+    in property <string> ai-state-text: "Idle";
+    in property <color> ai-state-color: #8e8e93;
+    in property <string> ai-detail;
+    in property <string> ai-prompt;
+    in property <string> ai-project;
+    in property <string> ai-result;
+    in property <string> ai-elapsed;
+    in property <[StepV]> ai-steps;
+    in property <string> perm-tool;
+    in property <string> perm-what;
+    in property <[QuestionV]> ask;
+    in property <string> plan;
+    in property <float> usage: -1;                 // five-hour used %, -1 = unknown
+    in property <string> usage-reset;
+    in property <[HistV]> history;
+    in-out property <bool> show-history;
+    // ---- music ----
+    in property <bool> music-connected;
+    in property <bool> music-playing;
+    in property <string> music-title;
+    in property <string> music-artist;
+    in property <image> music-cover;
+    in property <bool> music-has-cover;
+    in property <float> music-progress;
+    in property <string> music-pos;
+    in property <string> music-len;
+    in property <color> music-color: #ff375f;
+    in property <[DeviceV]> music-devices;
+    in-out property <bool> music-devices-open;
+    in property <string> music-error;
+    in property <[float]> bars: [0.3, 0.6, 0.4, 0.8, 0.5, 0.7];
+    // ---- focus ----
+    in property <bool> focus-active;
+    in property <string> focus-label: "25:00";
+    in property <float> focus-left: 1;             // remaining fraction
+    in property <int> focus-chosen-min: 25;
+    // ---- extras ----
+    in property <[FileV]> files;
+    in property <[ClipV]> clips;
+    in-out property <string> note;
+    in property <string> weather;
+    in property <string> calendar;
+    in property <string> battery;
+    in property <bool> dragging-file;
+    // ---- Robo chat ----
+    in property <[MsgV]> chat;
+    in property <bool> chat-busy;
+    in property <string> chat-context;
+    in property <bool> fix-ready;
+    in property <string> robo-name: "Notiq";
+    in property <bool> buddy-carry;
+
+    // ---- callbacks to Rust ----
+    callback island-clicked();
+    callback go(string);
+    callback escape();
+    callback collapse();
+    callback quit();
+    callback open-settings(string);
+    callback sound(string);
+    callback set-sound-volume(float);
+    callback set-sys-volume(int);
+    callback poke();
+    callback robo-drag-start();
+    callback ai-select(string);
+    callback ai-install();
+    callback decide(bool);
+    callback pick-option(int, int);
+    callback send-answers();
+    callback plan-answer(bool, string);
+    callback reply(string);
+    callback jump();
+    callback music-connect();
+    callback music-control(string);
+    callback music-seek(float);
+    callback music-show-devices();
+    callback music-transfer(string);
+    callback focus-choose(int);
+    callback focus-toggle();
+    callback focus-add(int);
+    callback tray-open(string);
+    callback tray-remove(string);
+    callback tray-clear();
+    callback clip-copy(int);
+    callback clips-clear();
+    callback note-edited(string);
+    callback chat-send(string);
+    callback chat-forget();
+    callback fix-apply();
+    callback fix-cancel();
+}
+
+// ---------------- helpers ----------------
+
+component Title inherits Text {
+    color: white;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+component Dot inherits Rectangle {
+    in property <color> c;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: c;
+}
+
+component Bars inherits HorizontalLayout {
+    in property <color> c: white;
+    in property <length> h: 18px;
+    in property <int> n: 6;
+    spacing: 2px;
+    for v[i] in St.bars: Rectangle {
+        visible: i < root.n;
+        width: 3px;
+        height: root.h;
+        Rectangle {
+            y: parent.height - self.height;
+            height: max(3px, root.h * v);
+            animate height { duration: 160ms; }
+            border-radius: 1.5px;
+            background: root.c;
+        }
+    }
+}
+
+component Ring inherits Rectangle {
+    // progress ring drawn with an arc path; value 0..1 from 12 o'clock
+    in property <float> value;
+    in property <color> c: #bf5af2;
+    in property <color> track: c.with-alpha(0.3);
+    in property <length> lw: 3px;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: root.track;
+        stroke-width: root.lw;
+        fill: transparent;
+        commands: "M 50 6 A 44 44 0 1 1 49.99 6";
+    }
+    if root.value > 0.001: Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: root.c;
+        stroke-width: root.lw;
+        stroke-line-cap: round;
+        fill: transparent;
+        commands: "M 50 6 A 44 44 0 " + (root.value > 0.5 ? "1" : "0") + " 1 " + (50 + 44 * sin(min(root.value, 0.9999) * 360deg)) + " " + (50 - 44 * cos(min(root.value, 0.9999) * 360deg));
+    }
+}
+
+// ---------------- compact row (medium island) ----------------
+
+component CompactRow inherits Rectangle {
+    in property <length> w;
+    property <length> lx: 14px;
+    property <length> rx: w - 14px;
+    // Claude mark
+    if St.compact-kind == "permission" || St.compact-kind == "ask" || St.compact-kind == "plan" || St.compact-kind == "attention" || St.compact-kind == "working": Icon {
+        x: root.lx + 1px;
+        y: 7px;
+        size: 20px;
+        stroke-w: 2.6;
+        name: "claude";
+        color: St.compact-color;
+    }
+    if St.compact-kind == "message": Text {
+        x: root.lx + 2px;
+        width: root.w - 28px;
+        height: 36px;
+        vertical-alignment: center;
+        text: St.compact-lead;
+        color: white;
+        font-size: 14px;
+        font-weight: 600;
+        overflow: elide;
+    }
+    if St.compact-kind == "volume": Rectangle {
+        Icon {
+            x: root.lx + 4px;
+            y: 9px;
+            size: 18px;
+            name: St.sys-muted ? "mute" : "speaker";
+        }
+        Rectangle {
+            x: root.lx + 32px;
+            y: 14px;
+            width: root.w - 100px;
+            height: 8px;
+            border-radius: 4px;
+            background: #ffffff2e;
+            Rectangle {
+                x: 0;
+                width: parent.width * (St.sys-muted ? 0 : St.sys-volume / 100);
+                animate width { duration: 120ms; }
+                border-radius: 4px;
+                background: white;
+            }
+        }
+        Text {
+            x: root.rx - 42px;
+            width: 42px;
+            height: 36px;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            text: (St.sys-muted ? 0 : St.sys-volume) + "%";
+            color: white;
+            font-size: 13px;
+            font-weight: 600;
+        }
+    }
+    if St.compact-kind == "permission": Rectangle {
+        Text {
+            x: root.lx + 28px;
+            width: root.w - 28px - 14px - 172px;
+            height: 36px;
+            vertical-alignment: center;
+            text: St.compact-lead;
+            color: white;
+            font-size: 14px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Btn {
+            x: root.rx - 164px;
+            y: 4px;
+            width: 78px;
+            text: "Deny";
+            font-size: 13px;
+            border-radius: 8px;
+            clicked => { St.decide(false); }
+        }
+        Btn {
+            x: root.rx - 78px;
+            y: 4px;
+            width: 78px;
+            text: "Allow";
+            fg: black;
+            bg: white;
+            hover-bg: #e5e5ea;
+            font-size: 13px;
+            border-radius: 8px;
+            clicked => { St.decide(true); }
+        }
+    }
+    if St.compact-kind == "ask" || St.compact-kind == "plan": Rectangle {
+        Text {
+            x: root.lx + 28px;
+            height: 36px;
+            vertical-alignment: center;
+            text: St.compact-kind == "ask" ? "Claude asks" : "Plan ready";
+            color: white;
+            font-size: 14px;
+            font-weight: 600;
+        }
+        Btn {
+            x: root.rx - 70px;
+            y: 4px;
+            width: 70px;
+            text: "View";
+            fg: black;
+            bg: white;
+            hover-bg: #e5e5ea;
+            font-size: 13px;
+            border-radius: 8px;
+            clicked => { St.go("monitor"); }
+        }
+    }
+    if St.compact-kind == "attention" || St.compact-kind == "working": Rectangle {
+        Image {
+            x: (root.w - self.width) / 2;
+            y: (36px - self.height) / 2;
+            width: 44px;
+            height: 26px;
+            source: St.eyes;
+        }
+        Text {
+            x: root.lx + 28px;
+            height: 36px;
+            vertical-alignment: center;
+            text: St.compact-lead;
+            color: white;
+            font-size: 14px;
+            font-weight: 600;
+        }
+        Text {
+            x: root.rx - 60px;
+            width: 60px;
+            height: 36px;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            text: St.compact-right;
+            color: St.compact-kind == "working" ? Pal.label2 : white;
+            font-size: 14px;
+            font-weight: 600;
+        }
+    }
+    if St.compact-kind == "focus": Rectangle {
+        Ring {
+            x: root.lx;
+            y: 9px;
+            width: 18px;
+            height: 18px;
+            value: St.focus-left;
+            lw: 9px;
+        }
+        Image {
+            x: (root.w - self.width) / 2;
+            y: 5px;
+            width: 44px;
+            height: 26px;
+            source: St.eyes;
+        }
+        Text {
+            x: root.rx - 80px;
+            width: 80px;
+            height: 36px;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            text: St.focus-label;
+            color: #bf5af2;
+            font-size: 15px;
+            font-weight: 600;
+        }
+    }
+    if St.compact-kind == "music": Rectangle {
+        Rectangle {
+            x: root.lx - 4px;
+            y: 6px;
+            width: 24px;
+            height: 24px;
+            border-radius: 7px;
+            clip: true;
+            background: #1c1c1e;
+            if St.music-has-cover: Image {
+                width: 24px;
+                height: 24px;
+                source: St.music-cover;
+            }
+            if !St.music-has-cover: Icon {
+                x: 5px;
+                y: 5px;
+                size: 14px;
+                name: "music";
+                color: #8e8e93;
+            }
+        }
+        Image {
+            x: (root.w - self.width) / 2;
+            y: 5px;
+            width: 44px;
+            height: 26px;
+            source: St.eyes;
+        }
+        Bars {
+            x: root.rx - 34px;
+            y: 9px;
+            c: St.music-color;
+        }
+    }
+    if St.compact-kind == "eyes": Image {
+        x: (root.w - self.width) / 2;
+        y: 5px;
+        width: 44px;
+        height: 26px;
+        source: St.eyes;
+    }
+}
+
+// ---------------- pages ----------------
+
+component Tile inherits Rectangle {
+    callback clicked;
+    in property <color> tint: white;
+    border-radius: 16px;
+    background: ta.has-hover ? #1f1f22 : #141416;
+    border-width: 1px;
+    border-color: #ffffff12;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component HomePage inherits Rectangle {
+    // four tiles: Claude (wide), Music (wide), then info row + quick apps
+    Tile {
+        x: 0;
+        y: 4px;
+        width: (parent.width - 10px) / 2;
+        height: 82px;
+        clicked => { St.go("monitor"); }
+        Icon {
+            x: 12px;
+            y: 12px;
+            size: 18px;
+            stroke-w: 2.4;
+            name: "claude";
+            color: St.ai-color;
+        }
+        Text {
+            x: 38px;
+            y: 12px;
+            text: St.ai-name;
+            color: white;
+            font-size: 13px;
+            font-weight: 700;
+        }
+        Dot {
+            x: parent.width - 20px;
+            y: 17px;
+            c: St.ai-state-color;
+        }
+        Text {
+            x: 12px;
+            y: 38px;
+            width: parent.width - 24px;
+            text: St.ai-state-text + (St.ai-elapsed != "" ? " · " + St.ai-elapsed : "");
+            color: St.ai-state-color;
+            font-size: 12px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            x: 12px;
+            y: 56px;
+            width: parent.width - 24px;
+            text: St.ai-detail != "" ? St.ai-detail : St.ai-installed ? "Waiting for your next prompt" : "Not connected yet: tap to set up";
+            color: Pal.label2;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+    Tile {
+        x: (parent.width + 10px) / 2;
+        y: 4px;
+        width: (parent.width - 10px) / 2;
+        height: 82px;
+        clicked => { St.go("spotify"); }
+        Rectangle {
+            x: 12px;
+            y: 12px;
+            width: 58px;
+            height: 58px;
+            border-radius: 10px;
+            clip: true;
+            background: #1c1c1e;
+            if St.music-has-cover: Image {
+                width: 58px;
+                height: 58px;
+                source: St.music-cover;
+            }
+            if !St.music-has-cover: Icon {
+                x: 17px;
+                y: 17px;
+                size: 24px;
+                name: "music";
+                color: #ff375f;
+            }
+        }
+        Text {
+            x: 80px;
+            y: 16px;
+            width: parent.width - 92px;
+            text: St.music-title != "" ? St.music-title : St.music-connected ? "Nothing playing" : "Music";
+            color: white;
+            font-size: 13px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        Text {
+            x: 80px;
+            y: 34px;
+            width: parent.width - 92px;
+            text: St.music-artist != "" ? St.music-artist : St.music-connected ? "Start something in Spotify" : "Connect Spotify";
+            color: Pal.label2;
+            font-size: 11px;
+            overflow: elide;
+        }
+        if St.music-playing: Bars {
+            x: 80px;
+            y: 54px;
+            h: 14px;
+            c: St.music-color;
+        }
+    }
+    // info line
+    Text {
+        x: 4px;
+        y: 96px;
+        width: parent.width - 8px;
+        text: St.weather + (St.weather != "" && St.calendar != "" ? "   ·   " : "") + St.calendar + ((St.weather != "" || St.calendar != "") && St.battery != "" ? "   ·   " : "") + St.battery;
+        color: Pal.label2;
+        font-size: 11px;
+        overflow: elide;
+    }
+    // quick apps
+    HorizontalLayout {
+        y: 116px;
+        height: 46px;
+        spacing: 8px;
+        for app in [
+            { id: "focus", label: St.focus-active ? St.focus-label : "Focus", icon: "timer", c: Pal.focus },
+            { id: "tray", label: St.files.length > 0 ? "Tray · " + St.files.length : "Tray", icon: "tray", c: Pal.tray },
+            { id: "clips", label: "Clipboard", icon: "copy", c: Pal.clips },
+            { id: "note", label: "Note", icon: "note", c: Pal.note },
+            { id: "chat", label: St.robo-name, icon: "chat", c: Pal.robo },
+        ]: Tile {
+            clicked => { St.go(app.id); }
+            Icon {
+                x: 10px;
+                y: (parent.height - self.height) / 2;
+                size: 17px;
+                name: app.icon;
+                color: app.c;
+            }
+            Text {
+                x: 33px;
+                width: parent.width - 38px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: app.label;
+                color: #e8eee4;
+                font-size: 11px;
+                font-weight: 600;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+component StepRow inherits Rectangle {
+    in property <StepV> step;
+    height: 20px;
+    Icon {
+        y: 2px;
+        size: 14px;
+        name: step.kind == "edit" ? "note" : step.kind == "run" ? "terminal" : step.kind == "read" ? "eye" : "check";
+        color: step.state == "running" ? #ff9a1f : step.state == "error" ? #ff453a : #8e8e93;
+    }
+    Text {
+        x: 22px;
+        width: parent.width - 22px;
+        height: 20px;
+        vertical-alignment: center;
+        text: step.what;
+        color: step.state == "running" ? white : #8e8e93;
+        font-size: 11px;
+        overflow: elide;
+    }
+}
+
+component ClaudePage inherits Rectangle {
+    property <bool> has-perm: St.perm-tool != "";
+    property <bool> has-ask: St.ask.length > 0;
+    property <bool> has-plan: St.plan != "";
+    // provider pills + usage ring
+    HorizontalLayout {
+        y: 0;
+        height: 26px;
+        spacing: 6px;
+        alignment: start;
+        for p in St.providers: Rectangle {
+            width: pt.preferred-width + 34px;
+            border-radius: 13px;
+            background: St.ai-tab == p.id ? p.color.with-alpha(0.22) : pta.has-hover ? #2c2c2e : #1c1c1e;
+            Dot {
+                x: 10px;
+                y: 9px;
+                c: p.state == "running" || p.state == "sending" || p.state == "question" ? #ff9a1f : p.state == "done" ? #22e05a : p.state == "error" ? #ff3b3b : p.installed ? #8e8e93 : #3a3a3c;
+            }
+            pt := Text {
+                x: 24px;
+                height: 26px;
+                vertical-alignment: center;
+                text: p.name;
+                color: St.ai-tab == p.id ? p.color : white;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            pta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { St.ai-select(p.id); }
+            }
+        }
+    }
+    if St.usage >= 0: Rectangle {
+        x: parent.width - 120px;
+        y: 0;
+        width: 120px;
+        height: 26px;
+        Ring {
+            x: parent.width - 22px;
+            y: 2px;
+            width: 22px;
+            height: 22px;
+            lw: 9px;
+            value: St.usage / 100;
+            c: St.usage >= 85 ? #ff3b3b : St.usage >= 60 ? #ff9a1f : #30d158;
+        }
+        Text {
+            width: parent.width - 28px;
+            height: 26px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            text: round(St.usage) + "% of 5h" + (St.usage-reset != "" ? " · " + St.usage-reset : "");
+            color: Pal.label2;
+            font-size: 10px;
+        }
+    }
+    Rectangle {
+        y: 34px;
+        height: parent.height - 34px;
+        // not connected
+        if !St.ai-installed: VerticalLayout {
+            spacing: 8px;
+            alignment: center;
+            Text {
+                text: "Connect " + St.ai-name + " so " + St.robo-name + " can follow it live:";
+                color: white;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Notiq adds a few local hooks to your " + (St.ai-tab == "codex" ? "~/.codex/hooks.json" : "~/.claude/settings.json") + " (a backup is made). Nothing leaves your PC.";
+                color: Pal.label2;
+                font-size: 11px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                Btn {
+                    text: "Connect " + St.ai-name;
+                    bg: white;
+                    fg: black;
+                    hover-bg: #e5e5ea;
+                    clicked => { St.ai-install(); }
+                }
+            }
+        }
+        if St.ai-installed && St.show-history: Flickable {
+            content-height: hl.preferred-height;
+            hl := VerticalLayout {
+                spacing: 6px;
+                if St.history.length == 0: Text {
+                    text: "Finished tasks show up here.";
+                    color: Pal.label2;
+                    font-size: 12px;
+                }
+                for h in St.history: Card {
+                    height: 54px;
+                    Text {
+                        x: 10px;
+                        y: 7px;
+                        width: parent.width - 20px;
+                        text: h.title;
+                        color: white;
+                        font-size: 12px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        x: 10px;
+                        y: 23px;
+                        width: parent.width - 20px;
+                        text: h.result;
+                        color: #c7c7cc;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+                    Text {
+                        x: 10px;
+                        y: 38px;
+                        width: parent.width - 20px;
+                        text: h.sub;
+                        color: Pal.label2;
+                        font-size: 10px;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+        if St.ai-installed && !St.show-history: Rectangle {
+            // status line
+            Dot {
+                y: 5px;
+                c: St.ai-state-color;
+            }
+            Text {
+                x: 16px;
+                width: parent.width - 120px;
+                text: St.ai-state-text + (St.ai-project != "" ? " · " + St.ai-project : "");
+                color: white;
+                font-size: 13px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Text {
+                x: parent.width - 100px;
+                width: 100px;
+                horizontal-alignment: right;
+                text: St.ai-elapsed;
+                color: Pal.label2;
+                font-size: 12px;
+            }
+            Text {
+                y: 20px;
+                width: parent.width;
+                text: St.ai-prompt != "" ? "“" + St.ai-prompt + "”" : St.ai-detail;
+                color: Pal.label2;
+                font-size: 11px;
+                overflow: elide;
+            }
+            // permission card
+            if root.has-perm: Card {
+                y: 42px;
+                height: 86px;
+                background: #2a1d17;
+                Text {
+                    x: 12px;
+                    y: 10px;
+                    text: St.ai-name + " wants to use " + St.perm-tool;
+                    color: #ffb38a;
+                    font-size: 12px;
+                    font-weight: 700;
+                }
+                Text {
+                    x: 12px;
+                    y: 28px;
+                    width: parent.width - 24px;
+                    text: St.perm-what;
+                    color: white;
+                    font-size: 12px;
+                    font-family: "Cascadia Code";
+                    overflow: elide;
+                }
+                Btn {
+                    x: parent.width - 180px;
+                    y: 50px;
+                    width: 80px;
+                    text: "Deny";
+                    clicked => { St.decide(false); }
+                }
+                Btn {
+                    x: parent.width - 92px;
+                    y: 50px;
+                    width: 80px;
+                    text: "Allow";
+                    bg: white;
+                    fg: black;
+                    hover-bg: #e5e5ea;
+                    clicked => { St.decide(true); }
+                }
+            }
+            // question card (multiple choice)
+            if !root.has-perm && root.has-ask: Flickable {
+                y: 42px;
+                height: parent.height - 42px - 34px;
+                content-height: ql.preferred-height;
+                ql := VerticalLayout {
+                    spacing: 6px;
+                    for q[qi] in St.ask: VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: q.question;
+                            color: white;
+                            font-size: 12px;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            for o[oi] in q.options: Btn {
+                                text: o.label;
+                                height: 26px;
+                                bg: o.picked ? white : #2c2c2e;
+                                fg: o.picked ? black : white;
+                                hover-bg: o.picked ? #e5e5ea : #3a3a3c;
+                                clicked => { St.pick-option(qi, oi); }
+                            }
+                        }
+                    }
+                }
+            }
+            if !root.has-perm && root.has-ask: Btn {
+                x: parent.width - self.width;
+                y: parent.height - 30px;
+                text: "Send answer";
+                bg: white;
+                fg: black;
+                hover-bg: #e5e5ea;
+                clicked => { St.send-answers(); }
+            }
+            // plan card
+            if !root.has-perm && !root.has-ask && root.has-plan: Card {
+                y: 42px;
+                height: parent.height - 42px - 36px;
+                Flickable {
+                    x: 10px;
+                    y: 8px;
+                    width: parent.width - 20px;
+                    height: parent.height - 16px;
+                    content-height: plan-text.preferred-height;
+                    plan-text := Text {
+                        width: parent.width;
+                        text: St.plan;
+                        color: #e5e5ea;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if !root.has-perm && !root.has-ask && root.has-plan: HorizontalLayout {
+                y: parent.height - 30px;
+                height: 28px;
+                spacing: 8px;
+                alignment: end;
+                Btn {
+                    text: "Keep planning";
+                    clicked => { St.plan-answer(false, ""); }
+                }
+                Btn {
+                    text: "Approve plan";
+                    bg: white;
+                    fg: black;
+                    hover-bg: #e5e5ea;
+                    clicked => { St.plan-answer(true, ""); }
+                }
+            }
+            // live steps / result
+            if !root.has-perm && !root.has-ask && !root.has-plan: VerticalLayout {
+                y: 42px;
+                height: parent.height - 42px - 36px;
+                spacing: 2px;
+                if St.ai-result != "" && St.ai-state == "done": Text {
+                    text: St.ai-result;
+                    color: #e5e5ea;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    overflow: elide;
+                }
+                for s in St.ai-steps: StepRow { step: s; }
+                if St.ai-steps.length == 0 && St.ai-result == "": Text {
+                    text: St.ai-state == "running" ? "Thinking…" : "When " + St.ai-name + " works, you see every file it reads, edits and runs here.";
+                    color: Pal.label2;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+            // reply row
+            if !root.has-perm && !root.has-ask && !root.has-plan: Rectangle {
+                y: parent.height - 30px;
+                height: 30px;
+                reply := Field {
+                    width: parent.width - 76px;
+                    placeholder: St.ai-state == "running" ? "Add a message for when it's done…" : "Reply to " + St.ai-name + "…";
+                    accepted(t) => {
+                        St.reply(t);
+                        self.text = "";
+                    }
+                    changed focused => { St.typing = self.focused; }
+                }
+                Btn {
+                    x: parent.width - 70px;
+                    width: 32px;
+                    icon: "send";
+                    clicked => {
+                        St.reply(reply.text);
+                        reply.text = "";
+                    }
+                }
+                Btn {
+                    x: parent.width - 34px;
+                    width: 32px;
+                    icon: "terminal";
+                    clicked => { St.jump(); }
+                }
+            }
+        }
+    }
+}
+
+component MusicPage inherits Rectangle {
+    if !St.music-connected: VerticalLayout {
+        alignment: center;
+        spacing: 10px;
+        Text {
+            text: "Control Spotify from the island";
+            color: white;
+            font-size: 14px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: St.music-error != "" ? St.music-error : "Your browser opens once to log in. Notiq talks to Spotify directly.";
+            color: Pal.label2;
+            font-size: 11px;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Btn {
+                text: "Connect Spotify";
+                bg: #1ed760;
+                fg: black;
+                hover-bg: #3be477;
+                clicked => { St.music-connect(); }
+            }
+        }
+    }
+    if St.music-connected && !St.music-devices-open: Rectangle {
+        Rectangle {
+            y: 4px;
+            width: 72px;
+            height: 72px;
+            border-radius: 12px;
+            clip: true;
+            background: #1c1c1e;
+            if St.music-has-cover: Image {
+                width: 72px;
+                height: 72px;
+                source: St.music-cover;
+            }
+            if !St.music-has-cover: Icon {
+                x: 22px;
+                y: 22px;
+                size: 28px;
+                name: "music";
+                color: #8e8e93;
+            }
+        }
+        Text {
+            x: 86px;
+            y: 10px;
+            width: parent.width - 86px - 40px;
+            text: St.music-title != "" ? St.music-title : "Nothing playing";
+            color: white;
+            font-size: 15px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        Text {
+            x: 86px;
+            y: 32px;
+            width: parent.width - 86px - 40px;
+            text: St.music-artist != "" ? St.music-artist : "Start a song in Spotify";
+            color: Pal.label2;
+            font-size: 12px;
+            overflow: elide;
+        }
+        if St.music-playing: Bars {
+            x: parent.width - 26px;
+            y: 12px;
+            c: St.music-color;
+            n: 4;
+        }
+        // progress
+        Rectangle {
+            x: 86px;
+            y: 60px;
+            width: parent.width - 86px;
+            height: 14px;
+            Rectangle {
+                y: 5px;
+                height: 4px;
+                border-radius: 2px;
+                background: #ffffff33;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * St.music-progress;
+                    border-radius: 2px;
+                    background: white;
+                }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { St.music-seek(clamp(self.mouse-x / self.width, 0, 1)); }
+            }
+        }
+        Text {
+            x: 86px;
+            y: 76px;
+            text: St.music-pos;
+            color: Pal.label2;
+            font-size: 10px;
+        }
+        Text {
+            x: parent.width - 60px;
+            y: 76px;
+            width: 60px;
+            horizontal-alignment: right;
+            text: St.music-len;
+            color: Pal.label2;
+            font-size: 10px;
+        }
+        HorizontalLayout {
+            y: 92px;
+            height: 36px;
+            spacing: 14px;
+            alignment: center;
+            Btn {
+                width: 36px;
+                height: 36px;
+                icon: "prev";
+                bg: transparent;
+                clicked => { St.music-control("previous"); }
+            }
+            Btn {
+                width: 44px;
+                height: 36px;
+                icon: St.music-playing ? "pause" : "play";
+                bg: white;
+                fg: black;
+                hover-bg: #e5e5ea;
+                clicked => { St.music-control("toggle"); }
+            }
+            Btn {
+                width: 36px;
+                height: 36px;
+                icon: "next";
+                bg: transparent;
+                clicked => { St.music-control("next"); }
+            }
+        }
+        Btn {
+            x: parent.width - 32px;
+            y: 96px;
+            width: 32px;
+            icon: "devices";
+            bg: transparent;
+            clicked => { St.music-show-devices(); }
+        }
+    }
+    if St.music-connected && St.music-devices-open: VerticalLayout {
+        spacing: 4px;
+        HorizontalLayout {
+            Text {
+                text: "Play on";
+                color: white;
+                font-size: 13px;
+                font-weight: 700;
+            }
+            Btn {
+                width: 28px;
+                icon: "close";
+                bg: transparent;
+                clicked => { St.music-devices-open = false; }
+            }
+        }
+        if St.music-devices.length == 0: Text {
+            text: "No devices found. Open Spotify on a device first.";
+            color: Pal.label2;
+            font-size: 11px;
+        }
+        for d in St.music-devices: Rectangle {
+            height: 28px;
+            border-radius: 8px;
+            background: da.has-hover ? #2c2c2e : transparent;
+            Icon {
+                x: 8px;
+                y: 6px;
+                name: "devices";
+                color: d.active ? #1ed760 : white;
+            }
+            Text {
+                x: 32px;
+                height: 28px;
+                vertical-alignment: center;
+                text: d.name + "  ·  " + d.kind;
+                color: d.active ? #1ed760 : white;
+                font-size: 12px;
+            }
+            da := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { St.music-transfer(d.id); }
+            }
+        }
+    }
+}
+
+component FocusPage inherits Rectangle {
+    Ring {
+        x: 0;
+        y: 6px;
+        width: 108px;
+        height: 108px;
+        value: St.focus-active ? St.focus-left : 1;
+        lw: 6px;
+    }
+    Text {
+        x: 0;
+        y: 6px;
+        width: 108px;
+        height: 108px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        text: St.focus-label;
+        color: white;
+        font-size: 24px;
+        font-weight: 700;
+    }
+    Text {
+        x: 128px;
+        y: 8px;
+        text: St.focus-active ? "Stay focused. I'll tell you when it's time for a break." : "Pick a length and start. " + St.robo-name + " keeps the time.";
+        width: parent.width - 128px;
+        wrap: word-wrap;
+        color: Pal.label2;
+        font-size: 12px;
+    }
+    HorizontalLayout {
+        x: 128px;
+        y: 50px;
+        width: parent.width - 128px;
+        height: 28px;
+        spacing: 6px;
+        alignment: start;
+        for m in [5, 15, 25, 45, 60]: Btn {
+            text: m + "m";
+            bg: !St.focus-active && St.focus-chosen-min == m ? #bf5af2 : #2c2c2e;
+            enabled: !St.focus-active;
+            clicked => { St.focus-choose(m * 60); }
+        }
+    }
+    HorizontalLayout {
+        x: 128px;
+        y: 88px;
+        width: parent.width - 128px;
+        height: 30px;
+        spacing: 8px;
+        alignment: start;
+        Btn {
+            text: "−5 min";
+            clicked => { St.focus-add(-300); }
+        }
+        Btn {
+            text: "+5 min";
+            clicked => { St.focus-add(300); }
+        }
+        Btn {
+            width: 90px;
+            text: St.focus-active ? "Stop" : "Start";
+            bg: St.focus-active ? #3a3a3c : #bf5af2;
+            hover-bg: St.focus-active ? #48484a : #c86ff5;
+            clicked => { St.focus-toggle(); }
+        }
+    }
+}
+
+component TrayPage inherits Rectangle {
+    if St.files.length == 0: VerticalLayout {
+        alignment: center;
+        spacing: 6px;
+        Icon {
+            x: (parent.width - self.width) / 2;
+            size: 30px;
+            name: "tray";
+            color: #ffd60a;
+        }
+        Text {
+            text: "Drop files on the island to keep them here";
+            color: Pal.label2;
+            font-size: 12px;
+            horizontal-alignment: center;
+        }
+    }
+    if St.files.length > 0: Flickable {
+        content-height: ceil(St.files.length / 4) * 60px;
+        for f[i] in St.files: Rectangle {
+            x: mod(i, 4) * (parent.width / 4);
+            y: floor(i / 4) * 60px;
+            width: parent.width / 4 - 6px;
+            height: 54px;
+            border-radius: 10px;
+            background: fa.has-hover ? #2c2c2e : #1c1c1e;
+            Icon {
+                x: 8px;
+                y: 8px;
+                size: 18px;
+                name: "note";
+                color: #ffd60a;
+            }
+            Text {
+                x: 8px;
+                y: 30px;
+                width: parent.width - 16px;
+                text: f.name;
+                color: white;
+                font-size: 11px;
+                overflow: elide;
+            }
+            Text {
+                x: 30px;
+                y: 10px;
+                width: parent.width - 50px;
+                text: f.size;
+                color: Pal.label2;
+                font-size: 10px;
+            }
+            fa := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { St.tray-open(f.path); }
+            }
+            if fa.has-hover: Btn {
+                x: parent.width - 24px;
+                y: 4px;
+                width: 20px;
+                height: 20px;
+                icon: "close";
+                clicked => { St.tray-remove(f.path); }
+            }
+        }
+    }
+}
+
+component ClipsPage inherits Rectangle {
+    if St.clips.length == 0: Text {
+        width: parent.width;
+        height: parent.height;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        text: "Copy some text and it shows up here";
+        color: Pal.label2;
+        font-size: 12px;
+    }
+    if St.clips.length > 0: Flickable {
+        y: 0;
+        height: parent.height - 34px;
+        content-height: cl.preferred-height;
+        cl := VerticalLayout {
+            spacing: 4px;
+            for c[i] in St.clips: Rectangle {
+                height: 34px;
+                border-radius: 9px;
+                background: ca.has-hover ? #2c2c2e : #1c1c1e;
+                Text {
+                    x: 10px;
+                    width: parent.width - 80px;
+                    height: 34px;
+                    vertical-alignment: center;
+                    text: c.text;
+                    color: white;
+                    font-size: 12px;
+                    font-family: c.kind == "code" ? "Cascadia Code" : "";
+                    overflow: elide;
+                }
+                Text {
+                    x: parent.width - 66px;
+                    width: 58px;
+                    height: 34px;
+                    vertical-alignment: center;
+                    horizontal-alignment: right;
+                    text: c.kind == "link" ? "link" : c.kind == "code" ? "code" : c.ago;
+                    color: #64d2ff;
+                    font-size: 10px;
+                }
+                ca := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { St.clip-copy(i); }
+                }
+            }
+        }
+    }
+    if St.clips.length > 0: Btn {
+        x: parent.width - self.width;
+        y: parent.height - 28px;
+        text: "Clear";
+        clicked => { St.clips-clear(); }
+    }
+}
+
+component NotePage inherits Rectangle {
+    border-radius: 12px;
+    background: #1c1c1e;
+    Flickable {
+        x: 12px;
+        y: 10px;
+        width: parent.width - 24px;
+        height: parent.height - 20px;
+        content-height: max(self.height, ti.preferred-height);
+        ti := TextInput {
+            width: parent.width;
+            text <=> St.note;
+            single-line: false;
+            wrap: word-wrap;
+            color: white;
+            font-size: 13px;
+            edited => { St.note-edited(self.text); }
+            changed has-focus => { St.typing = self.has-focus; }
+        }
+    }
+    if St.note == "": Text {
+        x: 12px;
+        y: 10px;
+        text: "Type a quick note… it saves by itself.";
+        color: Pal.label2;
+        font-size: 13px;
+    }
+}
+
+component ChatPage inherits Rectangle {
+    // big Robo bottom-left, messages right
+    Image {
+        x: 0;
+        y: parent.height - St.robo-h - 6px;
+        width: St.robo-w;
+        height: St.robo-h;
+        source: St.robo;
+        TouchArea {
+            mouse-cursor: grab;
+            clicked => { St.poke(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    St.robo-drag-start();
+                }
+            }
+        }
+    }
+    Flickable {
+        x: 86px;
+        y: 0;
+        width: parent.width - 86px;
+        height: parent.height - 38px;
+        content-height: ml.preferred-height;
+        content-y: min(0, self.height - ml.preferred-height);
+        ml := VerticalLayout {
+            spacing: 6px;
+            alignment: end;
+            if St.chat.length == 0: Text {
+                text: "Ask me anything. Or drag me onto any window and I'll tell you what's going on there.";
+                color: Pal.label2;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if St.chat-context != "": Text {
+                text: "Looking at: " + St.chat-context;
+                color: #30d158;
+                font-size: 11px;
+                overflow: elide;
+            }
+            for m in St.chat: HorizontalLayout {
+                alignment: m.me ? end : start;
+                Rectangle {
+                    max-width: 320px;
+                    border-radius: 12px;
+                    background: m.me ? #30d158 : #2c2c2e;
+                    preferred-width: mt.preferred-width + 20px;
+                    height: mt.preferred-height + 12px;
+                    mt := Text {
+                        x: 10px;
+                        y: 6px;
+                        width: parent.width - 20px;
+                        text: m.text;
+                        color: m.me ? black : white;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if St.chat-busy: Text {
+                text: St.robo-name + " is thinking…";
+                color: Pal.label2;
+                font-size: 11px;
+            }
+            if St.fix-ready: HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Btn {
+                    text: "Yes, fix it";
+                    bg: #30d158;
+                    fg: black;
+                    hover-bg: #4cd964;
+                    clicked => { St.fix-apply(); }
+                }
+                Btn {
+                    text: "No thanks";
+                    clicked => { St.fix-cancel(); }
+                }
+            }
+        }
+    }
+    Rectangle {
+        x: 86px;
+        y: parent.height - 30px;
+        width: parent.width - 86px;
+        height: 30px;
+        input := Field {
+            width: parent.width - 72px;
+            placeholder: "Message " + St.robo-name + "…";
+            accepted(t) => {
+                St.chat-send(t);
+                self.text = "";
+            }
+            changed focused => { St.typing = self.focused; }
+        }
+        Btn {
+            x: parent.width - 68px;
+            width: 32px;
+            icon: "send";
+            clicked => {
+                St.chat-send(input.text);
+                input.text = "";
+            }
+        }
+        Btn {
+            x: parent.width - 32px;
+            width: 32px;
+            icon: "history";
+            clicked => { St.chat-forget(); }
+        }
+    }
+}
+
+component AppsPage inherits Rectangle {
+    for app[i] in [
+        { id: "spotify", label: "Music", icon: "music", c: Pal.music },
+        { id: "chat", label: St.robo-name, icon: "chat", c: Pal.robo },
+        { id: "monitor", label: "Claude", icon: "claude", c: Pal.claude },
+        { id: "focus", label: "Focus", icon: "timer", c: Pal.focus },
+        { id: "tray", label: "Tray", icon: "tray", c: Pal.tray },
+        { id: "clips", label: "Clipboard", icon: "copy", c: Pal.clips },
+        { id: "note", label: "Note", icon: "note", c: Pal.note },
+        { id: "settings", label: "Settings", icon: "gear", c: #8e8e93 },
+    ]: Rectangle {
+        x: mod(i, 5) * (parent.width / 5);
+        y: floor(i / 5) * 84px + 6px;
+        width: parent.width / 5;
+        height: 80px;
+        Rectangle {
+            x: (parent.width - 50px) / 2;
+            width: 50px;
+            height: 50px;
+            border-radius: 15px;
+            background: aa.has-hover ? app.c.with-alpha(0.32) : app.c.with-alpha(0.2);
+            Icon {
+                x: 14px;
+                y: 14px;
+                size: 22px;
+                name: app.icon;
+                color: app.c;
+                stroke-w: app.icon == "claude" ? 2.6 : 1.8;
+            }
+        }
+        Text {
+            y: 56px;
+            width: parent.width;
+            horizontal-alignment: center;
+            text: app.label;
+            color: #e8eee4;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        aa := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { St.go(app.id); }
+        }
+    }
+}
+
+// ---------------- the window ----------------
+
+export component Island inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    title: "Notiq";
+    width: 860px;
+    height: 320px;
+    default-font-family: "Segoe UI";
+
+    out property <length> page-h: St.view == "home" ? 236px
+        : St.view == "monitor" ? (St.perm-tool != "" || St.ask.length > 0 || St.plan != "" ? 318px : 270px)
+        : St.view == "spotify" ? (St.music-devices-open ? 220px : 184px)
+        : St.view == "focus" ? 226px : St.view == "tray" ? 178px : St.view == "clips" ? 262px
+        : St.view == "note" ? 250px : St.view == "chat" ? 300px : St.view == "apps" ? 246px : 300px;
+    out property <length> target-w: St.mode == "expanded" ? 520px
+        : St.mode == "compact" ? (St.compact-kind == "permission" ? 440px : 300px)
+        : St.mode == "intro" ? 18px + 98px * St.intro : St.mode == "out" ? 18px : 116px;
+    out property <length> target-h: St.mode == "expanded" ? page-h : St.mode == "compact" ? 36px
+        : St.mode == "intro" ? 4px + 28px * min(1, St.intro * 1.4) : St.mode == "out" ? 0px : 32px;
+    out property <length> iw: target-w;
+    out property <length> ih: target-h;
+    animate iw { duration: St.mode == "intro" ? 0ms : St.anim-ms * 1.4ms; easing: cubic-bezier(0.3, 1.25, 0.45, 1); }
+    animate ih { duration: St.mode == "intro" ? 0ms : St.anim-ms * 1.4ms; easing: cubic-bezier(0.3, 1.2, 0.45, 1); }
+    out property <length> ir: St.mode == "expanded" ? 32px : min(18px, ih / 2);
+    property <length> dw: iw * (1 + St.jelly);
+    property <length> dh: max(0px, ih * (1 - 1.4 * St.jelly));
+    property <length> ix: (root.width - dw) / 2;
+    property <length> ear: min(10px, dh / 3, dw / 8);
+    property <float> big: clamp((iw - 360px) / 148px, 0, 1);
+    property <string> title1: St.view == "monitor" ? (St.ai-tab == "codex" ? "Codex" : "Claude ") : St.view == "spotify" ? "Music " : St.view == "focus" ? "Focus " : St.view == "tray" ? "File " : St.view == "clips" ? "Clip" : St.view == "note" ? "Note" : St.view == "chat" ? St.robo-name + " " : St.view == "apps" ? "All " : "";
+    property <string> title2: St.view == "monitor" ? (St.ai-tab == "codex" ? "" : "Code") : St.view == "spotify" ? "Player" : St.view == "focus" ? "Timer" : St.view == "tray" ? "Tray" : St.view == "clips" ? "board" : St.view == "note" ? "pad" : St.view == "chat" ? "Chat" : St.view == "apps" ? "apps" : "";
+    property <color> tint: St.view == "monitor" ? St.ai-color : St.view == "spotify" ? St.music-color : St.view == "focus" ? Pal.focus : St.view == "tray" ? Pal.tray : St.view == "clips" ? Pal.clips : St.view == "note" ? Pal.note : St.view == "chat" ? Pal.robo : #8e8e93;
+
+    fs := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                St.escape();
+                return accept;
+            }
+            return reject;
+        }
+
+        // drop shadow + body (top corners pushed above the screen edge)
+        Rectangle {
+            x: root.ix;
+            y: -root.ir;
+            width: root.dw;
+            height: root.dh + root.ir;
+            border-radius: root.ir;
+            background: black;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 3px;
+            drop-shadow-color: #00000047;
+            border-width: St.status-on ? 1px : 0px;
+            border-color: #ffffff1a;
+            visible: root.dh > 0.5px;
+        }
+        // concave "ears" flowing into the screen edge
+        if root.ear > 0.5px: Path {
+            x: root.ix - root.ear;
+            y: 0;
+            width: root.ear;
+            height: root.ear;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            fill: black;
+            commands: "M 0 0 L 10 0 L 10 10 Q 10 0 0 0 Z";
+        }
+        if root.ear > 0.5px: Path {
+            x: root.ix + root.dw;
+            y: 0;
+            width: root.ear;
+            height: root.ear;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            fill: black;
+            commands: "M 0 0 L 10 0 Q 0 0 0 10 Z";
+        }
+
+        // whole-island click (opens it); pages put their own TouchAreas on top
+        TouchArea {
+            x: root.ix;
+            y: 0;
+            width: root.dw;
+            height: root.dh;
+            clicked => { St.island-clicked(); }
+        }
+
+        // ---------- small content (rest / compact / intro) ----------
+        Rectangle {
+            x: root.ix;
+            y: 0;
+            width: root.dw;
+            height: root.dh;
+            clip: true;
+            opacity: 1 - root.big;
+            visible: root.big < 0.99;
+            if St.mode == "rest" || St.mode == "intro" || St.mode == "out": Image {
+                x: (root.dw - self.width) / 2;
+                y: (root.dh - self.height) / 2;
+                width: 44px;
+                height: 26px;
+                source: St.eyes;
+                TouchArea {
+                    clicked => {
+                        St.poke();
+                        St.island-clicked();
+                    }
+                }
+            }
+            if St.mode == "compact" || (St.mode == "expanded" && root.big < 0.99): CompactRow { w: root.dw; }
+        }
+
+        // ---------- large content (expanded) ----------
+        Rectangle {
+            x: root.ix;
+            y: 0;
+            width: root.dw;
+            height: root.dh;
+            clip: true;
+            opacity: root.big;
+            visible: root.big > 0.01 && St.mode == "expanded";
+            // header: title
+            if root.title1 != "": HorizontalLayout {
+                x: 22px;
+                y: 9px;
+                height: 18px;
+                width: self.preferred-width;
+                Title { text: root.title1; }
+                Title {
+                    text: root.title2;
+                    color: root.tint;
+                }
+            }
+            // header: eyes + date + time (centred)
+            HorizontalLayout {
+                x: (root.dw - self.preferred-width) / 2;
+                y: 7px;
+                width: self.preferred-width;
+                height: 20px;
+                spacing: 4px;
+                Image {
+                    width: 28px;
+                    height: 17px;
+                    y: 2px;
+                    source: St.eyes-small;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { St.poke(); }
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                                St.robo-drag-start();
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: St.date-text;
+                    color: #8e8e93;
+                    font-size: 12px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: St.time-text;
+                    color: white;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+            // header: tray "Clear all" / mini visualizer
+            if St.view == "tray" && St.files.length > 0: Btn {
+                x: root.dw - 48px - self.width;
+                y: 7px;
+                height: 20px;
+                text: "Clear all";
+                font-size: 11px;
+                fg: #ff6961;
+                bg: #ff453a2e;
+                hover-bg: #ff453a4d;
+                clicked => { St.tray-clear(); }
+            }
+            if St.view != "spotify" && St.music-playing && !(St.view == "tray" && St.files.length > 0): Rectangle {
+                x: root.dw - 66px;
+                y: 11px;
+                width: 16px;
+                height: 12px;
+                Bars {
+                    h: 12px;
+                    n: 4;
+                    spacing: 1px;
+                    c: St.music-color;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { St.go("spotify"); }
+                }
+            }
+            // header: ⋯
+            Rectangle {
+                x: root.dw - 36px;
+                y: 5px;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: St.menu-open || mta.has-hover ? #2c2c2e : transparent;
+                for dx in [-5, 0, 5]: Rectangle {
+                    x: 12px + dx * 1px - 1.8px;
+                    y: 12px - 1.8px;
+                    width: 3.6px;
+                    height: 3.6px;
+                    border-radius: 1.8px;
+                    background: white;
+                }
+                mta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        St.menu-open = !St.menu-open;
+                        St.quit-armed = false;
+                        St.sound("click");
+                    }
+                }
+            }
+            // page content
+            Rectangle {
+                x: 24px;
+                y: 34px;
+                width: root.dw - 48px;
+                height: root.page-h - 34px - 38px;
+                if St.view == "home": HomePage { }
+                if St.view == "monitor": ClaudePage { }
+                if St.view == "spotify": MusicPage { }
+                if St.view == "focus": FocusPage { }
+                if St.view == "tray": TrayPage { }
+                if St.view == "clips": ClipsPage { }
+                if St.view == "note": NotePage { }
+                if St.view == "chat": ChatPage { }
+                if St.view == "apps": AppsPage { }
+            }
+            // bottom tabs
+            HorizontalLayout {
+                x: (root.dw - self.preferred-width) / 2 - 10px;
+                y: root.page-h - 33px;
+                width: self.preferred-width;
+                height: 28px;
+                spacing: 2px;
+                for t in [
+                    { id: "home", label: "Home", icon: "home", c: #ffffff },
+                    { id: "monitor", label: "Claude", icon: "claude", c: Pal.claude },
+                    { id: "spotify", label: "Music", icon: "music", c: St.music-color },
+                    { id: "chat", label: "Robo", icon: "chat", c: Pal.robo },
+                    { id: "focus", label: "Focus", icon: "timer", c: Pal.focus },
+                    { id: "tray", label: "Tray", icon: "tray", c: Pal.tray },
+                    { id: "clips", label: "Clipboard", icon: "copy", c: Pal.clips },
+                    { id: "note", label: "Note", icon: "note", c: Pal.note },
+                ]: Rectangle {
+                    property <bool> active: St.view == t.id;
+                    width: active ? 30px + tl.preferred-width + 10px : 30px;
+                    animate width { duration: 180ms; easing: ease-out; }
+                    height: 28px;
+                    Rectangle {
+                        y: 1px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: parent.active ? (t.c == #ffffff ? #2c2c2e : t.c.with-alpha(0.2)) : ta.has-hover ? #2c2c2e : transparent;
+                    }
+                    Icon {
+                        x: 7.5px;
+                        y: 6.5px;
+                        size: 15px;
+                        name: t.icon;
+                        stroke-w: t.icon == "claude" ? 2.8 : 1.8;
+                        color: parent.active ? t.c : ta.has-hover ? white : #8e8e93;
+                    }
+                    tl := Text {
+                        x: 28px;
+                        height: 28px;
+                        vertical-alignment: center;
+                        text: t.label;
+                        color: t.c;
+                        font-size: 11px;
+                        font-weight: 600;
+                        opacity: parent.active ? clamp((parent.width - 40px) / 20px, 0, 1) : 0;
+                    }
+                    ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            St.sound("click");
+                            St.go(t.id);
+                        }
+                    }
+                }
+            }
+            // bottom right: system volume (hover opens a slider)
+            volw := Rectangle {
+                property <bool> open: va.has-hover;
+                x: root.dw - 40px - (open ? 92px : 0px);
+                y: root.page-h - 34px;
+                width: open ? 124px : 32px;
+                height: 30px;
+                if volw.open: Rectangle {
+                    x: 6px;
+                    y: 13px;
+                    width: 76px;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: #ffffff33;
+                    Rectangle {
+                        x: 0;
+                        width: max(4px, parent.width * St.sys-volume / 100);
+                        border-radius: 2px;
+                        background: white;
+                    }
+                    Rectangle {
+                        x: parent.width * St.sys-volume / 100 - 5px;
+                        y: -3px;
+                        width: 10px;
+                        height: 10px;
+                        border-radius: 5px;
+                        background: white;
+                    }
+                }
+                Icon {
+                    x: parent.width - 24px;
+                    y: 7px;
+                    size: 16px;
+                    name: St.sys-muted || St.sys-volume == 0 ? "mute" : "speaker";
+                    color: volw.open ? white : #8e8e93;
+                }
+                va := TouchArea {
+                    mouse-cursor: pointer;
+                    moved => {
+                        if (self.pressed && self.mouse-x < 90px) {
+                            St.set-sys-volume(clamp((self.mouse-x - 6px) / 76px * 100, 0, 100));
+                        }
+                    }
+                    clicked => {
+                        if (self.mouse-x < 90px) {
+                            St.set-sys-volume(clamp((self.mouse-x - 6px) / 76px * 100, 0, 100));
+                        }
+                    }
+                }
+            }
+            // ⋯ menu
+            if St.menu-open: Rectangle {
+                x: root.dw - 12px - 236px;
+                y: 32px;
+                width: 236px;
+                height: ml.preferred-height + 12px;
+                border-radius: 12px;
+                background: #1c1c1e;
+                drop-shadow-blur: 30px;
+                drop-shadow-offset-y: 12px;
+                drop-shadow-color: #00000099;
+                TouchArea { } // swallow clicks
+                ml := VerticalLayout {
+                    padding: 6px;
+                    Rectangle {
+                        height: 44px;
+                        Icon {
+                            x: 12px;
+                            y: 13px;
+                            size: 18px;
+                            name: St.sound-volume <= 0 ? "mute" : "speaker";
+                        }
+                        Rectangle {
+                            x: 44px;
+                            y: 19px;
+                            width: parent.width - 60px;
+                            height: 6px;
+                            border-radius: 3px;
+                            background: #3a3a3c;
+                            Rectangle {
+                                x: 0;
+                                width: parent.width * St.sound-volume;
+                                border-radius: 3px;
+                                background: white;
+                            }
+                            TouchArea {
+                                y: -14px;
+                                height: 34px;
+                                mouse-cursor: pointer;
+                                moved => { if (self.pressed) { St.set-sound-volume(clamp(round(self.mouse-x / self.width * 20) / 20, 0, 1)); } }
+                                clicked => {
+                                    St.set-sound-volume(clamp(round(self.mouse-x / self.width * 20) / 20, 0, 1));
+                                    St.sound("click");
+                                }
+                            }
+                        }
+                    }
+                    for row in [
+                        { id: "apps", label: "All apps", icon: "grid" },
+                        { id: "settings", label: "Settings", icon: "gear" },
+                        { id: "collapse", label: "Collapse", icon: "collapse" },
+                        { id: "quit", label: St.quit-armed ? "Click again to quit" : "Quit", icon: "power" },
+                    ]: Rectangle {
+                        height: 40px;
+                        Rectangle {
+                            height: 1px;
+                            y: 0;
+                            background: #2c2c2e;
+                        }
+                        Rectangle {
+                            y: 1px;
+                            height: 39px;
+                            border-radius: 8px;
+                            background: ra.has-hover ? #2c2c2e : transparent;
+                        }
+                        Icon {
+                            x: 12px;
+                            y: 11px;
+                            size: 18px;
+                            stroke-w: 2;
+                            name: row.icon;
+                            color: row.id == "quit" ? #ff4245 : white;
+                        }
+                        Text {
+                            x: 42px;
+                            height: 40px;
+                            vertical-alignment: center;
+                            text: row.label;
+                            color: row.id == "quit" ? #ff4245 : white;
+                            font-size: 14px;
+                            font-weight: 500;
+                        }
+                        ra := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (row.id == "apps") {
+                                    St.menu-open = false;
+                                    St.go("apps");
+                                } else if (row.id == "settings") {
+                                    St.menu-open = false;
+                                    St.open-settings("");
+                                } else if (row.id == "collapse") {
+                                    St.menu-open = false;
+                                    St.collapse();
+                                } else if (St.quit-armed) {
+                                    St.quit();
+                                } else {
+                                    St.quit-armed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
