@@ -40,9 +40,9 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Prefs {
-            name: "Notiq".into(),
-            eye: "mint".into(),
-            body: "cloud".into(),
+            name: "Nova".into(),
+            eye: "cyan".into(),
+            body: "graphite".into(),
             palette: "classic".into(),
             outfit: "auto".into(),
             seasonal: true,
@@ -81,7 +81,11 @@ fn path() -> std::path::PathBuf {
 
 impl Prefs {
     pub fn load() -> Prefs {
-        nq_common::load_json(&path()).unwrap_or_default()
+        let mut p: Prefs = nq_common::load_json(&path()).unwrap_or_default();
+        if p.name == "Notiq" || p.name == "Robo" {
+            p.name = "Nova".into(); // older builds named the mascot after the app
+        }
+        p
     }
     pub fn save(&self) {
         if let Err(e) = nq_common::save_json(&path(), self) {
@@ -139,7 +143,7 @@ pub const BADGES: [(&str, &str, &str, &str); 12] = [
     ("dj", "🎧", "DJ", "Controlled Spotify 10 times from the island"),
     ("tray", "📥", "Collector", "5 files in the tray"),
     ("mirror", "🪞", "On a roll", "Used the mirror"),
-    ("fashion", "👑", "Fashion icon", "All outfits earned"),
+    ("gear", "👑", "Fully geared", "Tried every accessory"),
 ];
 
 #[cfg(test)]

@@ -9,11 +9,11 @@ export global St {
     in property <float> intro: 0;                  // 0..1 during the intro
     in property <float> jelly: 0;                  // island wobble
     in property <bool> status-on;                  // a Claude/Codex state colour is active
-    in property <image> eyes;                      // Robo's island eyes (rest / compact)
+    in property <image> eyes;                      // Nova's island eyes (rest / compact)
     in property <image> eyes-small;                // header mini eyes
-    in property <image> robo;                      // big Robo (pages)
-    in property <length> robo-w: 70px;
-    in property <length> robo-h: 77px;
+    in property <image> nova;                      // big Nova (pages)
+    in property <length> nova-w: 70px;
+    in property <length> nova-h: 77px;
     in property <string> date-text: "Fri 4 Dec 2026";
     in property <string> time-text: "14:05";
     in-out property <bool> menu-open;
@@ -79,12 +79,12 @@ export global St {
     in property <string> calendar;
     in property <string> battery;
     in property <bool> dragging-file;
-    // ---- Robo chat ----
+    // ---- Nova chat ----
     in property <[MsgV]> chat;
     in property <bool> chat-busy;
     in property <string> chat-context;
     in property <bool> fix-ready;
-    in property <string> robo-name: "Notiq";
+    in property <string> nova-name: "Nova";
     in property <bool> buddy-carry;
 
     // ---- callbacks to Rust ----
@@ -98,7 +98,7 @@ export global St {
     callback set-sound-volume(float);
     callback set-sys-volume(int);
     callback poke();
-    callback robo-drag-start();
+    callback nova-drag-start();
     callback ai-select(string);
     callback ai-install();
     callback decide(bool);
@@ -546,7 +546,7 @@ component HomePage inherits Rectangle {
             { id: "tray", label: St.files.length > 0 ? "Tray · " + St.files.length : "Tray", icon: "tray", c: Pal.tray },
             { id: "clips", label: "Clipboard", icon: "copy", c: Pal.clips },
             { id: "note", label: "Note", icon: "note", c: Pal.note },
-            { id: "chat", label: St.robo-name, icon: "chat", c: Pal.robo },
+            { id: "chat", label: St.nova-name, icon: "chat", c: Pal.nova },
         ]: Tile {
             clicked => { St.go(app.id); }
             Icon {
@@ -658,7 +658,7 @@ component ClaudePage inherits Rectangle {
             spacing: 8px;
             alignment: center;
             Text {
-                text: "Connect " + St.ai-name + " so " + St.robo-name + " can follow it live:";
+                text: "Connect " + St.ai-name + " so " + St.nova-name + " can follow it live:";
                 color: white;
                 font-size: 13px;
                 font-weight: 600;
@@ -1148,7 +1148,7 @@ component FocusPage inherits Rectangle {
     Text {
         x: 128px;
         y: 8px;
-        text: St.focus-active ? "Stay focused. I'll tell you when it's time for a break." : "Pick a length and start. " + St.robo-name + " keeps the time.";
+        text: St.focus-active ? "Stay focused. I'll tell you when it's time for a break." : "Pick a length and start. " + St.nova-name + " keeps the time.";
         width: parent.width - 128px;
         wrap: word-wrap;
         color: Pal.label2;
@@ -1345,19 +1345,19 @@ component NotePage inherits Rectangle {
 }
 
 component ChatPage inherits Rectangle {
-    // big Robo bottom-left, messages right
+    // big Nova bottom-left, messages right
     Image {
         x: 0;
-        y: parent.height - St.robo-h - 6px;
-        width: St.robo-w;
-        height: St.robo-h;
-        source: St.robo;
+        y: parent.height - St.nova-h - 6px;
+        width: St.nova-w;
+        height: St.nova-h;
+        source: St.nova;
         TouchArea {
             mouse-cursor: grab;
             clicked => { St.poke(); }
             pointer-event(e) => {
                 if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
-                    St.robo-drag-start();
+                    St.nova-drag-start();
                 }
             }
         }
@@ -1404,7 +1404,7 @@ component ChatPage inherits Rectangle {
                 }
             }
             if St.chat-busy: Text {
-                text: St.robo-name + " is thinking…";
+                text: St.nova-name + " is thinking…";
                 color: Pal.label2;
                 font-size: 11px;
             }
@@ -1432,7 +1432,7 @@ component ChatPage inherits Rectangle {
         height: 30px;
         input := Field {
             width: parent.width - 72px;
-            placeholder: "Message " + St.robo-name + "…";
+            placeholder: "Message " + St.nova-name + "…";
             accepted(t) => {
                 St.chat-send(t);
                 self.text = "";
@@ -1460,7 +1460,7 @@ component ChatPage inherits Rectangle {
 component AppsPage inherits Rectangle {
     for app[i] in [
         { id: "spotify", label: "Music", icon: "music", c: Pal.music },
-        { id: "chat", label: St.robo-name, icon: "chat", c: Pal.robo },
+        { id: "chat", label: St.nova-name, icon: "chat", c: Pal.nova },
         { id: "monitor", label: "Claude", icon: "claude", c: Pal.claude },
         { id: "focus", label: "Focus", icon: "timer", c: Pal.focus },
         { id: "tray", label: "Tray", icon: "tray", c: Pal.tray },
@@ -1534,9 +1534,9 @@ export component Island inherits Window {
     property <length> ix: (root.width - dw) / 2;
     property <length> ear: min(10px, dh / 3, dw / 8);
     property <float> big: clamp((iw - 360px) / 148px, 0, 1);
-    property <string> title1: St.view == "monitor" ? (St.ai-tab == "codex" ? "Codex" : "Claude ") : St.view == "spotify" ? "Music " : St.view == "focus" ? "Focus " : St.view == "tray" ? "File " : St.view == "clips" ? "Clip" : St.view == "note" ? "Note" : St.view == "chat" ? St.robo-name + " " : St.view == "apps" ? "All " : "";
+    property <string> title1: St.view == "monitor" ? (St.ai-tab == "codex" ? "Codex" : "Claude ") : St.view == "spotify" ? "Music " : St.view == "focus" ? "Focus " : St.view == "tray" ? "File " : St.view == "clips" ? "Clip" : St.view == "note" ? "Note" : St.view == "chat" ? St.nova-name + " " : St.view == "apps" ? "All " : "";
     property <string> title2: St.view == "monitor" ? (St.ai-tab == "codex" ? "" : "Code") : St.view == "spotify" ? "Player" : St.view == "focus" ? "Timer" : St.view == "tray" ? "Tray" : St.view == "clips" ? "board" : St.view == "note" ? "pad" : St.view == "chat" ? "Chat" : St.view == "apps" ? "apps" : "";
-    property <color> tint: St.view == "monitor" ? St.ai-color : St.view == "spotify" ? St.music-color : St.view == "focus" ? Pal.focus : St.view == "tray" ? Pal.tray : St.view == "clips" ? Pal.clips : St.view == "note" ? Pal.note : St.view == "chat" ? Pal.robo : #8e8e93;
+    property <color> tint: St.view == "monitor" ? St.ai-color : St.view == "spotify" ? St.music-color : St.view == "focus" ? Pal.focus : St.view == "tray" ? Pal.tray : St.view == "clips" ? Pal.clips : St.view == "note" ? Pal.note : St.view == "chat" ? Pal.nova : #8e8e93;
 
     fs := FocusScope {
         key-pressed(event) => {
@@ -1656,7 +1656,7 @@ export component Island inherits Window {
                         clicked => { St.poke(); }
                         pointer-event(e) => {
                             if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
-                                St.robo-drag-start();
+                                St.nova-drag-start();
                             }
                         }
                     }
@@ -1756,7 +1756,7 @@ export component Island inherits Window {
                     { id: "home", label: "Home", icon: "home", c: #ffffff },
                     { id: "monitor", label: "Claude", icon: "claude", c: Pal.claude },
                     { id: "spotify", label: "Music", icon: "music", c: St.music-color },
-                    { id: "chat", label: "Robo", icon: "chat", c: Pal.robo },
+                    { id: "chat", label: St.nova-name, icon: "chat", c: Pal.nova },
                     { id: "focus", label: "Focus", icon: "timer", c: Pal.focus },
                     { id: "tray", label: "Tray", icon: "tray", c: Pal.tray },
                     { id: "clips", label: "Clipboard", icon: "copy", c: Pal.clips },

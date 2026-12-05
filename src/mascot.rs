@@ -1,5 +1,6 @@
-//! Robo: vector drawing (tiny-skia) + expression engine (moods, hops, blinks, dances).
-//! Local frame: diameter 82 = scale 1, origin at body centre, +y down.
+//! Nova, Notiq's mascot: a small hovering drone with a glass visor and LED eyes.
+//! Vector drawing (tiny-skia) + expression engine (moods, hops, blinks, dances).
+//! Local frame: head width 82 = scale 1, origin at the head centre, +y down.
 use std::f32::consts::PI;
 use tiny_skia::*;
 
@@ -22,35 +23,49 @@ fn paint(c: Rgb, a: f32) -> Paint<'static> {
     p
 }
 
+fn gradient(c1: Rgb, c2: Rgb, y1: f32, y2: f32) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.anti_alias = true;
+    if let Some(sh) = LinearGradient::new(
+        Point::from_xy(0.0, y1),
+        Point::from_xy(0.0, y2),
+        vec![GradientStop::new(0.0, col(c1, 1.0)), GradientStop::new(1.0, col(c2, 1.0))],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        p.shader = sh;
+    }
+    p
+}
+
 fn stroke(w: f32) -> Stroke {
     Stroke { width: w, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() }
 }
 
-/// Body colour presets: (shell1, shell2, blob style?)
-pub fn body_colours(name: &str) -> (Rgb, Rgb, bool) {
-    match name {
-        "mint" => (hex("f4fff6"), hex("c9f0d6"), true),
-        "sky" => (hex("f3f8ff"), hex("cfe0ff"), true),
-        "rose" => (hex("fff4f8"), hex("ffd3e4"), true),
-        "classic" => (hex("59695d"), hex("344239"), false),
-        "night" => (hex("3a3f47"), hex("1c1f24"), false),
-        "blue" => (hex("4f6f9e"), hex("2c3f5e"), false),
-        "purple" => (hex("6e5a9e"), hex("3b2f5e"), false),
-        "pink" => (hex("a5637f"), hex("5e3446"), false),
-        "gold" => (hex("9e8a4f"), hex("5e4f2c"), false),
-        _ => (hex("ffffff"), hex("e2ece6"), true), // cloud
-    }
+/// Shell presets: (top, bottom). Ten of them, shown as two rows of five in Settings.
+pub const BODIES: [(&str, &str, &str); 10] = [
+    ("graphite", "2c313b", "11141a"),
+    ("carbon", "1b1b1f", "050506"),
+    ("midnight", "22325a", "0a1022"),
+    ("aurora", "4d3f94", "1a1540"),
+    ("jade", "2f7d66", "0e3127"),
+    ("arctic", "f3f6fb", "aab6c8"),
+    ("chrome", "cfd3db", "666d7a"),
+    ("ember", "93402f", "3b150f"),
+    ("rose", "a65f7d", "482133"),
+    ("gold", "b5944a", "4d3b13"),
+];
+
+/// LED accent presets (eyes, rim light, hover glow).
+pub const ACCENTS: [(&str, &str); 6] = [("cyan", "5ef2ff"), ("mint", "7dffb2"), ("violet", "b48cff"), ("amber", "ffc35e"), ("rose", "ff7eb8"), ("white", "eef3ff")];
+
+pub fn body_colours(name: &str) -> (Rgb, Rgb) {
+    let b = BODIES.iter().find(|b| b.0 == name).unwrap_or(&BODIES[0]);
+    (hex(b.1), hex(b.2))
 }
 
 pub fn eye_colour(name: &str) -> Rgb {
-    hex(match name {
-        "white" => "ffffff",
-        "blue" => "8fd3ff",
-        "pink" => "ffb3d9",
-        "purple" => "c9a7ff",
-        "yellow" => "fff3a3",
-        _ => "e3ffd4", // mint
-    })
+    hex(ACCENTS.iter().find(|a| a.0 == name).unwrap_or(&ACCENTS[0]).1)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -69,7 +84,7 @@ pub struct Look {
     pub status: Option<Rgb>,
     pub blink_alpha: f32,
     pub mood: &'static str,
-    pub outfit: &'static str, // "", hat, shades, crown, orange, santa, witch
+    pub outfit: &'static str, // "", halo, shades, headset, crown, santa, party, horns
     pub angry: f32,
     pub dizzy: f32,
     pub look_x: f32,
@@ -77,18 +92,18 @@ pub struct Look {
     pub fx: Fx,
     pub t_ms: f32,
     pub zzz: bool,
-    pub heart: f32,  // 0 = none, else 0..1 progress of floating heart
-    pub wave: bool,  // waving mitten
+    pub heart: f32, // 0 = none, else 0..1 progress of the floating heart
+    pub wave: bool, // greeting sparkle
     pub basket: bool,
     pub focus_ring: Option<f32>, // remaining fraction
-    pub lid: f32,    // eye vertical scale (intro / goodbye)
+    pub lid: f32,                // eye vertical scale (intro / goodbye)
 }
 
 impl Default for Look {
     fn default() -> Self {
         Look {
-            body: "cloud".into(),
-            eye: eye_colour("mint"),
+            body: "graphite".into(),
+            eye: eye_colour("cyan"),
             status: None,
             blink_alpha: 1.0,
             mood: "",
@@ -112,7 +127,7 @@ impl Default for Look {
 impl Look {
     fn eye_col(&self) -> Rgb {
         if self.angry > 0.05 {
-            hex("ff6b6b")
+            hex("ff5a5a")
         } else {
             self.status.unwrap_or(self.eye)
         }
@@ -142,7 +157,7 @@ fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     pb.finish()
 }
 
-/// Arc as a polyline (centre, radius, from..to radians, clockwise in screen space like canvas).
+/// Arc as a polyline (centre, radius, from..to radians, clockwise in screen space).
 fn arc(pb: &mut PathBuilder, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, start: bool) {
     let n = (((a1 - a0).abs() * r) / 2.0).ceil().max(6.0) as usize;
     for i in 0..=n {
@@ -154,6 +169,12 @@ fn arc(pb: &mut PathBuilder, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, start: 
             pb.line_to(x, y);
         }
     }
+}
+
+fn arc_path(cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    arc(&mut pb, cx, cy, r, a0, a1, true);
+    pb.finish()
 }
 
 fn poly(pts: &[(f32, f32)], close: bool) -> Option<Path> {
@@ -168,9 +189,7 @@ fn poly(pts: &[(f32, f32)], close: bool) -> Option<Path> {
     pb.finish()
 }
 
-fn heart_path(scale_y_top: f32) -> Option<Path> {
-    // M(0,6) C(-9,-1 -5,-9 0,-4) C(5,-9 9,-1 0,6)
-    let _ = scale_y_top;
+fn heart_path() -> Option<Path> {
     let mut pb = PathBuilder::new();
     pb.move_to(0.0, 6.0);
     pb.cubic_to(-9.0, -1.0, -5.0, -9.0, 0.0, -4.0);
@@ -196,311 +215,290 @@ impl Canvas<'_> {
     }
     /// Cheap glow: a few wide translucent strokes under the shape.
     fn glow(&mut self, p: &Option<Path>, c: Rgb, strength: f32, t: Transform) {
-        for (w, a) in [(9.0, 0.06), (6.0, 0.10), (3.5, 0.16)] {
+        for (w, a) in [(8.0, 0.05), (5.0, 0.09), (2.8, 0.16)] {
             self.stroke(p, &paint(c, a * strength), w, t);
         }
     }
+    fn led(&mut self, p: &Option<Path>, c: Rgb, alpha: f32, glow: f32, t: Transform) {
+        self.glow(p, c, glow * alpha, t);
+        self.fill(p, &paint(c, alpha), t);
+    }
 }
 
-/// One eye in its own local frame (side -1 left / +1 right).
+/// One LED eye in its own frame (side -1 left / +1 right), about 13 units tall.
 fn draw_eye(cv: &mut Canvas, t: Transform, side: f32, c: Rgb, alpha: f32, mood: &str, time: f32, glow: f32) {
     let p = paint(c, alpha);
     match mood {
         "focus" => {
-            let s = oval(0.0, 1.0, 5.5, 4.0);
-            cv.glow(&s, c, glow * alpha, t);
-            cv.fill(&s, &p, t);
+            // scanner bar with a travelling bright spot
+            cv.led(&rrect(-6.0, -1.7, 12.0, 3.4, 1.7), c, alpha, glow, t);
+            let x = (time / 260.0).sin() * 4.0;
+            cv.fill(&oval(x, 0.0, 1.6, 1.2), &paint((255, 255, 255), 0.7 * alpha), t);
         }
         "curious" => {
-            let s = oval(0.0, 0.0, 6.0, 9.5);
-            cv.glow(&s, c, glow * alpha, t);
-            cv.fill(&s, &p, t);
+            let r = if side > 0.0 { rrect(-4.2, -8.5, 8.4, 17.0, 4.2) } else { rrect(-3.0, -5.0, 6.0, 10.0, 3.0) };
+            cv.led(&r, c, alpha, glow, t);
         }
         "surprised" => {
-            let s = oval(0.0, 0.0, 7.0, 7.0);
-            cv.glow(&s, c, glow * alpha, t);
-            cv.fill(&s, &p, t);
+            let ring = oval(0.0, 0.0, 5.5, 5.5);
+            cv.glow(&ring, c, glow * alpha, t);
+            cv.stroke(&ring, &p, 2.6, t);
+            cv.fill(&oval(0.0, 0.0, 1.4, 1.4), &p, t);
         }
         "sad" => {
-            let s = oval(0.0, 2.0, 4.5, 6.5);
-            let t2 = t.pre_rotate_at(side * -0.45 * 180.0 / PI, 0.0, 2.0);
-            cv.fill(&s, &p, t2);
+            let t2 = t.pre_rotate_at(side * -24.0, 0.0, 2.5);
+            cv.led(&rrect(-5.0, 1.0, 10.0, 3.2, 1.6), c, alpha, glow * 0.6, t2);
         }
         "happy" => {
-            let mut pb = PathBuilder::new();
-            arc(&mut pb, 0.0, 3.0, 5.0, 1.15 * PI, 1.85 * PI, true);
-            cv.stroke(&pb.finish(), &p, 3.0, t);
+            let ch = poly(&[(-5.0, 2.5), (0.0, -3.0), (5.0, 2.5)], false);
+            cv.glow(&ch, c, glow * alpha, t);
+            cv.stroke(&ch, &p, 3.0, t);
         }
         "heart" => {
-            cv.fill(&heart_path(1.0), &paint(hex("ff5c8a"), alpha), t);
+            let h = heart_path();
+            let pink = hex("ff5c9a");
+            cv.glow(&h, pink, alpha, t);
+            cv.fill(&h, &paint(pink, alpha), t);
         }
         "dizzy" => {
-            let turn = time / 140.0 * side;
-            let mut pb = PathBuilder::new();
-            let mut a = 0.0f32;
-            let mut first = true;
-            while a <= 4.0 * PI {
-                let r = 0.55 * a;
-                let (x, y) = ((a + turn).cos() * r, (a + turn).sin() * r);
-                if first {
-                    pb.move_to(x, y);
-                    first = false;
-                } else {
-                    pb.line_to(x, y);
-                }
-                a += 0.3;
+            let turn = time / 160.0 * side;
+            for i in 0..3 {
+                let a0 = turn + i as f32 * 2.0 * PI / 3.0;
+                cv.stroke(&arc_path(0.0, 0.0, 5.0, a0, a0 + 1.3), &p, 2.2, t);
             }
-            cv.stroke(&pb.finish(), &p, 2.2, t);
         }
         "wink" if side > 0.0 => {
-            cv.stroke(&poly(&[(-5.0, 2.0), (5.0, 2.0)], false), &p, 3.0, t);
+            let ch = poly(&[(-5.0, -1.5), (0.0, 1.5), (5.0, -1.5)], false);
+            cv.stroke(&ch, &p, 2.8, t);
         }
         "sleep" | "blink" => {
-            let mut pb = PathBuilder::new();
-            arc(&mut pb, 0.0, -2.0, 5.0, 0.15 * PI, 0.85 * PI, true);
-            cv.stroke(&pb.finish(), &p, 3.0, t);
+            cv.led(&rrect(-5.0, -1.1, 10.0, 2.2, 1.1), c, alpha, glow * 0.5, t);
         }
         _ => {
-            let s = oval(0.0, 0.0, 5.0, 8.0);
-            cv.glow(&s, c, glow * alpha, t);
-            cv.fill(&s, &p, t);
+            cv.led(&rrect(-3.3, -6.5, 6.6, 13.0, 3.3), c, alpha, glow, t);
+            cv.fill(&rrect(-1.6, -5.0, 3.2, 3.0, 1.5), &paint((255, 255, 255), 0.45 * alpha), t);
         }
     }
 }
 
-/// Local-unit box drawn around Robo (room for hats, antenna, Zzz, mitten, basket).
+/// Local-unit box drawn around Nova (room for accessories, the halo, Zzz and the hover glow).
 pub const BOX_L: f32 = -70.0;
 pub const BOX_T: f32 = -76.0;
 pub const BOX_W: f32 = 140.0;
 pub const BOX_H: f32 = 154.0;
 
-/// Render the full Robo. Returns (rgba premultiplied, width, height); the body centre sits at
+/// Render the full Nova. Returns (rgba premultiplied, width, height); the head centre sits at
 /// (-BOX_L * s, -BOX_T * s) inside the image, with s = diameter / 82.
-pub fn render_robo(diameter: f32, look: &Look) -> (Vec<u8>, u32, u32) {
+pub fn render_mascot(diameter: f32, look: &Look) -> (Vec<u8>, u32, u32) {
     let s = diameter / 82.0;
     let (w, h) = ((BOX_W * s).ceil() as u32, (BOX_H * s).ceil() as u32);
     let mut data = vec![0u8; (w * h * 4) as usize];
     {
         let mut cv = Canvas { pm: PixmapMut::from_bytes(&mut data, w, h).unwrap() };
-        draw_robo(&mut cv, s, look);
+        draw_nova(&mut cv, s, look);
     }
     (data, w, h)
 }
 
-fn draw_robo(cv: &mut Canvas, s: f32, l: &Look) {
+/// Half-width of the visor (x -30..30, y -14..16, radius 14) at height y, for clipping scanlines.
+fn visor_half_width(y: f32) -> f32 {
+    let d = if y < 0.0 { -y } else if y > 2.0 { y - 2.0 } else { 0.0 };
+    if d >= 14.0 {
+        0.0
+    } else {
+        16.0 + (14.0f32 * 14.0 - d * d).sqrt()
+    }
+}
+
+fn draw_nova(cv: &mut Canvas, s: f32, l: &Look) {
     let fx = l.fx;
     let base = Transform::from_translate(-BOX_L * s, -BOX_T * s)
         .pre_rotate((l.t_ms * 0.006).sin() * 0.08 * l.dizzy * 180.0 / PI)
         .pre_scale(s, s);
-    // ground shadow is not affected by hops
-    cv.fill(&oval(0.0, 32.0, 30.0, 5.0), &paint((0, 0, 0), 0.35), base);
+    let accent = l.eye;
+    let eye = l.eye_col();
+    let status = l.status.filter(|_| l.angry < 0.05);
+    let (mut top, mut bottom) = body_colours(&l.body);
+    if l.angry > 0.05 {
+        top = hex("7a3434");
+        bottom = hex("2a0d0d");
+    }
+
+    // hover glow: stays on the "ground" while the head bobs
+    let pulse = 0.5 + 0.5 * (l.t_ms / 420.0).sin();
+    let hover = oval(0.0, 42.0, 20.0 - 3.0 * fx.dy.abs() / 11.0, 3.6);
+    cv.glow(&hover, accent, 0.9 + 0.5 * pulse, base);
+    cv.fill(&hover, &paint(accent, 0.22 + 0.12 * pulse), base);
+
     let t = base
         .pre_translate(0.0, fx.dy)
         .pre_scale(fx.scale * fx.sx, fx.scale * fx.sy)
         .pre_rotate(fx.tilt * 180.0 / PI);
 
-    let (mut shell1, mut shell2, blob) = body_colours(&l.body);
-    let eye = l.eye_col();
-    let status = l.status.filter(|_| l.angry < 0.05);
-    if l.angry > 0.05 {
-        if blob {
-            shell2 = hex("ffd9d9");
-        } else {
-            shell1 = hex("795151");
-            shell2 = hex("462929");
-        }
-    }
-    let hatted = matches!(l.outfit, "hat" | "crown" | "orange" | "santa" | "witch");
-
     if let Some(frac) = l.focus_ring {
-        let ring = oval(0.0, 0.0, 50.0, 50.0);
-        cv.stroke(&ring, &paint((255, 255, 255), 0.12), 5.0, t);
-        let mut pb = PathBuilder::new();
-        arc(&mut pb, 0.0, 0.0, 50.0, -PI / 2.0, -PI / 2.0 + 2.0 * PI * frac.clamp(0.001, 1.0), true);
-        cv.stroke(&pb.finish(), &paint(hex("ffc93c"), 1.0), 5.0, t);
+        let ring = oval(0.0, 0.0, 52.0, 52.0);
+        cv.stroke(&ring, &paint((255, 255, 255), 0.10), 4.0, t);
+        let a = arc_path(0.0, 0.0, 52.0, -PI / 2.0, -PI / 2.0 + 2.0 * PI * frac.clamp(0.001, 1.0));
+        cv.glow(&a, accent, 0.8, t);
+        cv.stroke(&a, &paint(accent, 1.0), 4.0, t);
     }
 
-    if blob {
-        let top = if hatted { -56.0 } else { -40.0 };
-        let mut pb = PathBuilder::new();
-        pb.move_to(0.0, -27.0);
-        pb.quad_to(2.0, (top - 27.0) / 2.0 - 2.0, 0.0, top);
-        cv.stroke(&pb.finish(), &paint(shell2, 1.0), 3.0, t);
-        let bulb = oval(0.0, top - 3.0, 5.0, 5.0);
-        let bulb_c = status.unwrap_or(hex("f2f6f3"));
-        let bulb_a = if status.is_some() { l.blink_alpha.max(0.55) } else { 1.0 };
-        if status.is_some() {
-            cv.glow(&bulb, bulb_c, 1.2, t);
-        }
-        cv.fill(&bulb, &paint(bulb_c, bulb_a), t);
-        // body with vertical gradient shell1 -> shell2
-        let body = oval(0.0, 2.0, 37.0, 30.0);
-        cv.glow(&body, status.unwrap_or((255, 255, 255)), if status.is_some() { 1.0 } else { 0.6 }, t);
-        let mut bp = Paint::default();
-        bp.anti_alias = true;
-        bp.shader = LinearGradient::new(
-            Point::from_xy(0.0, -28.0),
-            Point::from_xy(0.0, 30.0),
-            vec![GradientStop::new(0.0, col(shell1, 1.0)), GradientStop::new(1.0, col(shell2, 1.0))],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap();
-        cv.fill(&body, &bp, t);
-        for sx in [-1.0f32, 1.0] {
-            cv.fill(&rrect(sx * 37.0 - 4.0, -4.0, 8.0, 14.0, 4.0), &paint(shell2, 1.0), t);
-        }
-        let mut vp = Paint::default();
-        vp.anti_alias = true;
-        vp.shader = LinearGradient::new(
-            Point::from_xy(0.0, -16.0),
-            Point::from_xy(0.0, 18.0),
-            vec![GradientStop::new(0.0, col(hex("20242a"), 1.0)), GradientStop::new(1.0, col(hex("0b0d10"), 1.0))],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap();
-        cv.fill(&rrect(-27.0, -14.0, 54.0, 32.0, 14.0), &vp, t);
-        cv.fill(&rrect(-22.0, -11.0, 26.0, 4.0, 2.0), &paint((255, 255, 255), 0.18), t);
-        for side in [-1.0f32, 1.0] {
-            let et = t
-                .pre_translate(side * 12.0 + l.look_x * 0.8, 2.0 + l.look_y * 0.8)
-                .pre_scale(0.82, 0.82 * l.lid.max(0.06));
-            draw_eye(cv, et, side, eye, l.blink_alpha, l.mood, l.t_ms, 1.0);
-        }
-    } else {
-        let mut pb = PathBuilder::new();
-        pb.move_to(-8.0, -28.0);
-        pb.quad_to(0.0, -42.0, 8.0, -28.0);
-        pb.line_to(13.0, -13.0);
-        pb.close();
-        cv.fill(&pb.finish(), &paint(shell2, 1.0), t);
-        let body = oval(0.0, 0.0, 41.0, 32.0);
-        if let Some(sc) = status {
-            cv.glow(&body, sc, 1.0, t);
-        }
-        let mut bp = Paint::default();
-        bp.anti_alias = true;
-        bp.shader = RadialGradient::new(
-            Point::from_xy(-13.0, -10.0),
-            Point::from_xy(0.0, 0.0),
-            43.0,
-            vec![GradientStop::new(0.0, col(shell1, 1.0)), GradientStop::new(1.0, col(hex("101511"), 1.0))],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap();
-        cv.fill(&body, &bp, t);
-        cv.fill(&oval(0.0, 3.0, 28.0, 22.0), &paint(hex("030504"), 1.0), t);
-        for side in [-1.0f32, 1.0] {
-            let et = t.pre_translate(side * 15.0 + l.look_x, 3.0 + l.look_y).pre_scale(1.0, l.lid.max(0.06));
-            draw_eye(cv, et, side, eye, l.blink_alpha, l.mood, l.t_ms, 1.0);
-        }
+    // status halo floating above the head (busy / done / error colour)
+    if let Some(sc) = status {
+        let halo = oval(0.0, -43.0, 15.0, 3.6);
+        let a = l.blink_alpha.max(0.5);
+        cv.glow(&halo, sc, 1.3 * a, t);
+        cv.stroke(&halo, &paint(sc, a), 2.2, t);
     }
 
-    draw_outfit(cv, t, l.outfit);
-    draw_decor(cv, t, l, shell1);
+    // side pods with LED arcs
+    for side in [-1.0f32, 1.0] {
+        let pod = rrect(side * 40.0 - 5.0, -9.0, 10.0, 20.0, 5.0);
+        cv.fill(&pod, &gradient(top, bottom, -9.0, 11.0), t);
+        let a = if side < 0.0 { arc_path(side * 40.0, 1.0, 7.0, 0.65 * PI, 1.35 * PI) } else { arc_path(side * 40.0, 1.0, 7.0, -0.35 * PI, 0.35 * PI) };
+        cv.glow(&a, accent, 0.6, t);
+        cv.stroke(&a, &paint(accent, 0.85), 1.6, t);
+    }
+
+    // head shell with a rim light
+    let head = rrect(-38.0, -31.0, 76.0, 63.0, 27.0);
+    cv.glow(&head, status.unwrap_or(accent), if status.is_some() { 0.9 } else { 0.35 }, t);
+    cv.fill(&head, &gradient(top, bottom, -31.0, 32.0), t);
+    cv.stroke(&head, &paint(accent, 0.28), 1.2, t);
+    cv.fill(&rrect(-22.0, -27.5, 30.0, 3.5, 1.75), &paint((255, 255, 255), 0.16), t);
+    // crest light on top
+    let crest = rrect(-7.0, -34.5, 14.0, 3.0, 1.5);
+    cv.led(&crest, status.unwrap_or(accent), 0.9, 0.7, t);
+
+    // glass visor
+    let visor = rrect(-30.0, -14.0, 60.0, 30.0, 14.0);
+    cv.fill(&visor, &gradient(hex("03050a"), hex("0f1729"), -14.0, 16.0), t);
+    cv.stroke(&visor, &paint(accent, 0.30), 1.0, t);
+    let line = paint((255, 255, 255), 0.045);
+    let mut y = -11.0f32;
+    while y < 15.0 {
+        let hw = visor_half_width(y) - 2.0;
+        if hw > 0.0 {
+            cv.stroke(&poly(&[(-hw, y), (hw, y)], false), &line, 0.8, t);
+        }
+        y += 3.0;
+    }
+    cv.fill(&poly(&[(-24.0, -11.0), (-12.0, -11.0), (-20.0, 12.0), (-28.0, 4.0)], true), &paint((255, 255, 255), 0.06), t);
+
+    for side in [-1.0f32, 1.0] {
+        let et = t
+            .pre_translate(side * 12.0 + l.look_x * 0.8, 1.0 + l.look_y * 0.8)
+            .pre_scale(0.92, 0.92 * l.lid.max(0.06));
+        draw_eye(cv, et, side, eye, l.blink_alpha, l.mood, l.t_ms, 1.0);
+    }
+
+    draw_gear(cv, t, l.outfit, accent);
+    draw_decor(cv, t, l, accent);
 }
 
-fn draw_outfit(cv: &mut Canvas, t: Transform, outfit: &str) {
-    match outfit {
-        "hat" => {
-            cv.fill(&poly(&[(-15.0, -27.0), (15.0, -27.0), (3.0, -62.0)], true), &paint(hex("f72585"), 1.0), t);
-            let y = paint(hex("ffd166"), 1.0);
-            cv.stroke(&poly(&[(-9.0, -38.0), (10.0, -40.0)], false), &y, 3.0, t);
-            cv.stroke(&poly(&[(-3.0, -50.0), (7.0, -51.0)], false), &y, 3.0, t);
-            cv.fill(&oval(3.0, -63.0, 5.0, 5.0), &y, t);
+fn draw_gear(cv: &mut Canvas, t: Transform, gear: &str, accent: Rgb) {
+    match gear {
+        "halo" => {
+            let h = oval(0.0, -46.0, 17.0, 4.0);
+            cv.glow(&h, hex("ffd36b"), 1.2, t);
+            cv.stroke(&h, &paint(hex("ffd36b"), 1.0), 2.4, t);
         }
         "shades" => {
-            for sx in [-1.0f32, 1.0] {
-                let r = rrect(sx * 15.0 - 9.0, -24.0, 18.0, 11.0, 4.0);
-                cv.fill(&r, &paint(hex("111111"), 1.0), t);
-                cv.stroke(&r, &paint(hex("555555"), 1.0), 2.0, t);
-            }
-            cv.stroke(&poly(&[(-6.0, -19.0), (6.0, -19.0)], false), &paint(hex("555555"), 1.0), 2.0, t);
+            let bar = rrect(-31.0, -15.0, 62.0, 14.0, 7.0);
+            cv.fill(&bar, &gradient(hex("1a1d25"), hex("05060a"), -15.0, -1.0), t);
+            cv.stroke(&bar, &paint(accent, 0.7), 1.2, t);
+            cv.stroke(&poly(&[(-24.0, -10.0), (-8.0, -10.0)], false), &paint((255, 255, 255), 0.25), 1.2, t);
         }
-        "crown" | "orange" => {
-            let (c, gem) = if outfit == "crown" { (hex("ffc93c"), hex("f72585")) } else { (hex("ff7a00"), hex("ffffff")) };
-            let p = poly(&[(-20.0, -24.0), (-20.0, -44.0), (-10.0, -34.0), (0.0, -48.0), (10.0, -34.0), (20.0, -44.0), (20.0, -24.0)], true);
-            cv.glow(&p, c, 1.0, t);
-            cv.fill(&p, &paint(c, 1.0), t);
-            cv.fill(&oval(0.0, -32.0, 3.5, 3.5), &paint(gem, 1.0), t);
+        "headset" => {
+            let band = arc_path(0.0, 0.0, 41.0, 1.08 * PI, 1.92 * PI);
+            cv.stroke(&band, &paint(hex("1c1f27"), 1.0), 5.0, t);
+            cv.stroke(&band, &paint(accent, 0.55), 1.2, t);
+            for side in [-1.0f32, 1.0] {
+                let cup = rrect(side * 42.0 - 6.0, -12.0, 12.0, 24.0, 6.0);
+                cv.fill(&cup, &paint(hex("15171d"), 1.0), t);
+                cv.stroke(&cup, &paint(accent, 0.8), 1.4, t);
+            }
+            let mic = poly(&[(-42.0, 8.0), (-34.0, 22.0), (-18.0, 25.0)], false);
+            cv.stroke(&mic, &paint(hex("1c1f27"), 1.0), 2.4, t);
+            cv.led(&oval(-17.0, 25.0, 2.4, 2.4), accent, 1.0, 0.8, t);
+        }
+        "crown" => {
+            let c = hex("ffd36b");
+            let p = poly(&[(-18.0, -30.0), (-18.0, -48.0), (-9.0, -39.0), (0.0, -52.0), (9.0, -39.0), (18.0, -48.0), (18.0, -30.0)], true);
+            cv.glow(&p, c, 0.9, t);
+            cv.fill(&p, &paint(c, 0.18), t);
+            cv.stroke(&p, &paint(c, 1.0), 1.8, t);
+            cv.led(&oval(0.0, -37.0, 2.6, 2.6), accent, 1.0, 0.8, t);
         }
         "santa" => {
             let mut pb = PathBuilder::new();
-            pb.move_to(-24.0, -24.0);
-            pb.quad_to(-6.0, -66.0, 26.0, -50.0);
-            pb.line_to(20.0, -24.0);
+            pb.move_to(-26.0, -26.0);
+            pb.quad_to(-6.0, -68.0, 28.0, -52.0);
+            pb.line_to(22.0, -26.0);
             pb.close();
             cv.fill(&pb.finish(), &paint(hex("e63946"), 1.0), t);
-            cv.fill(&rrect(-26.0, -30.0, 50.0, 9.0, 4.5), &paint((255, 255, 255), 1.0), t);
-            cv.fill(&oval(27.0, -50.0, 6.0, 6.0), &paint((255, 255, 255), 1.0), t);
+            cv.fill(&rrect(-28.0, -32.0, 54.0, 9.0, 4.5), &paint((255, 255, 255), 1.0), t);
+            cv.fill(&oval(29.0, -52.0, 6.0, 6.0), &paint((255, 255, 255), 1.0), t);
         }
-        "witch" => {
-            let c = paint(hex("2b1d3a"), 1.0);
-            cv.fill(&oval(0.0, -26.0, 34.0, 6.0), &c, t);
-            cv.fill(&poly(&[(-16.0, -27.0), (16.0, -27.0), (10.0, -54.0), (20.0, -66.0), (2.0, -56.0)], true), &c, t);
-            cv.fill(&rrect(-15.0, -33.0, 30.0, 5.0, 0.0), &paint(hex("ff9a1f"), 1.0), t);
+        "party" => {
+            let cone = poly(&[(-14.0, -29.0), (14.0, -29.0), (2.0, -64.0)], true);
+            cv.fill(&cone, &gradient(hex("7b5cff"), hex("ff4fd8"), -64.0, -29.0), t);
+            let y = paint(hex("5ef2ff"), 1.0);
+            cv.stroke(&poly(&[(-9.0, -38.0), (10.0, -40.0)], false), &y, 2.4, t);
+            cv.stroke(&poly(&[(-4.0, -50.0), (7.0, -51.0)], false), &y, 2.4, t);
+            cv.led(&oval(2.0, -65.0, 4.0, 4.0), hex("ffd36b"), 1.0, 0.9, t);
+        }
+        "horns" => {
+            let red = hex("ff3b5c");
+            for side in [-1.0f32, 1.0] {
+                let h = poly(&[(side * 14.0, -28.0), (side * 26.0, -50.0), (side * 24.0, -27.0)], true);
+                cv.glow(&h, red, 1.0, t);
+                cv.fill(&h, &paint(red, 0.9), t);
+            }
         }
         _ => {}
     }
 }
 
-fn draw_decor(cv: &mut Canvas, t: Transform, l: &Look, shell1: Rgb) {
+fn draw_decor(cv: &mut Canvas, t: Transform, l: &Look, accent: Rgb) {
     if l.heart > 0.0 && l.heart < 1.0 {
         let k = l.heart;
         let a = if k > 0.7 { (1.0 - k) / 0.3 } else { 1.0 };
-        let ht = t.pre_translate(20.0 + 3.0 * (6.0 * k).sin(), -34.0 - 22.0 * k).pre_scale(1.0 + 0.6 * k, 1.0 + 0.6 * k);
-        cv.fill(&heart_path(1.0), &paint(hex("ff7eb6"), a), ht);
+        let ht = t.pre_translate(22.0 + 3.0 * (6.0 * k).sin(), -36.0 - 22.0 * k).pre_scale(1.0 + 0.6 * k, 1.0 + 0.6 * k);
+        let pink = hex("ff5c9a");
+        cv.glow(&heart_path(), pink, a, ht);
+        cv.fill(&heart_path(), &paint(pink, a), ht);
     }
     if l.zzz {
-        // letters drawn as strokes (z, Z, Z)
         let ts = l.t_ms / 1000.0;
         for i in 0..3 {
             let k = (ts * 0.5 + i as f32 / 3.0).fract();
             let size = if i == 0 { 5.0 } else { 7.0 };
-            let (x, y) = (30.0 + 18.0 * k, -20.0 - 34.0 * k);
+            let (x, y) = (32.0 + 18.0 * k, -22.0 - 34.0 * k);
             let z = poly(&[(x - size / 2.0, y - size), (x + size / 2.0, y - size), (x - size / 2.0, y), (x + size / 2.0, y)], false);
-            cv.stroke(&z, &paint(hex("c6e994"), 1.0 - k), 2.0, t);
+            cv.stroke(&z, &paint(accent, 1.0 - k), 2.0, t);
         }
     }
     if l.wave {
-        let wt = t.pre_translate(50.0, -14.0).pre_rotate(0.55 * (l.t_ms / 85.0).sin() * 180.0 / PI);
-        let m = oval(0.0, 0.0, 8.0, 10.0);
-        cv.fill(&m, &paint(shell1, 1.0), wt);
-        cv.stroke(&m, &paint((0, 0, 0), 0.35), 1.5, wt);
-        let th = oval(0.0, 0.0, 3.5, 4.5);
-        let tt = wt.pre_translate(-6.0, 3.0).pre_rotate(-0.6 * 180.0 / PI);
-        cv.fill(&th, &paint(shell1, 1.0), tt);
-        cv.stroke(&th, &paint((0, 0, 0), 0.35), 1.5, tt);
+        // greeting: a spinning four-point spark next to the head
+        let st = t.pre_translate(50.0, -18.0).pre_rotate(l.t_ms / 6.0).pre_scale(1.0 + 0.2 * (l.t_ms / 90.0).sin(), 1.0 + 0.2 * (l.t_ms / 90.0).sin());
+        let star = poly(&[(0.0, -9.0), (2.2, -2.2), (9.0, 0.0), (2.2, 2.2), (0.0, 9.0), (-2.2, 2.2), (-9.0, 0.0), (-2.2, -2.2)], true);
+        cv.led(&star, accent, 1.0, 1.0, st);
     }
     if l.basket {
-        let bt = t.pre_translate(0.0, 48.0);
-        let body = poly(&[(-36.0, -8.0), (36.0, -8.0), (26.0, 24.0), (-26.0, 24.0)], true);
-        let mut bp = Paint::default();
-        bp.anti_alias = true;
-        bp.shader = LinearGradient::new(
-            Point::from_xy(0.0, -8.0),
-            Point::from_xy(0.0, 24.0),
-            vec![GradientStop::new(0.0, col(hex("c98d4a"), 1.0)), GradientStop::new(1.0, col(hex("8a5a2b"), 1.0))],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap();
-        cv.fill(&body, &bp, bt);
-        let weave = paint((70, 40, 15), 0.55);
-        for y in [2.0f32, 12.0] {
-            let half = 36.0 - (y + 8.0) * 10.0 / 32.0;
-            cv.stroke(&poly(&[(-half, y), (half, y)], false), &weave, 2.0, bt);
+        // holographic carry crate under Nova
+        let bt = t.pre_translate(0.0, 52.0);
+        let front = rrect(-26.0, -8.0, 52.0, 26.0, 4.0);
+        cv.fill(&front, &paint(accent, 0.12), bt);
+        cv.glow(&front, accent, 0.7, bt);
+        cv.stroke(&front, &paint(accent, 0.9), 1.4, bt);
+        for x in [-13.0f32, 0.0, 13.0] {
+            cv.stroke(&poly(&[(x, -6.0), (x, 16.0)], false), &paint(accent, 0.35), 1.0, bt);
         }
-        for x in [-20.0f32, -7.0, 7.0, 20.0] {
-            cv.stroke(&poly(&[(x, -8.0), (x * 0.75, 24.0)], false), &weave, 2.0, bt);
-        }
-        cv.fill(&rrect(-39.0, -13.0, 78.0, 8.0, 4.0), &paint(hex("d9a05c"), 1.0), bt);
     }
 }
 
-/// Robo's small "island eyes" (rest island, header). Image of 44×26 px × size, eyes centred.
+/// Nova's small LED eyes for the rest island and header. Image of 44×26 px × size.
 pub fn render_island_eyes(size: f32, look: &Look) -> (Vec<u8>, u32, u32) {
     let (w, h) = ((44.0 * size).ceil() as u32, (26.0 * size).ceil() as u32);
     let mut data = vec![0u8; (w * h * 4) as usize];
@@ -511,28 +509,34 @@ pub fn render_island_eyes(size: f32, look: &Look) -> (Vec<u8>, u32, u32) {
             .pre_rotate(((look.t_ms * 0.006).sin() * 0.08 * look.dizzy + fx.tilt * 0.5) * 180.0 / PI)
             .pre_scale(fx.scale * fx.sx, fx.scale / fx.sy.max(0.2));
         let c = look.eye_col();
+        // faint visor behind the eyes
+        let vs = base.pre_scale(size, size * look.lid.max(0.3));
+        let visor = rrect(-18.0, -8.0, 36.0, 16.0, 8.0);
+        cv.fill(&visor, &paint(hex("0c1424"), 0.9), vs);
+        cv.stroke(&visor, &paint(c, 0.22), 0.8, vs);
         for side in [-1.0f32, 1.0] {
             let t = base
                 .pre_translate(side * 8.5 * size + look.look_x * size, look.look_y * size)
-                .pre_scale(0.62 * size, 0.62 * size * look.lid.max(0.06));
+                .pre_scale(0.6 * size, 0.6 * size * look.lid.max(0.06));
             draw_eye(&mut cv, t, side, c, look.blink_alpha, look.mood, look.t_ms, 0.8);
         }
     }
     (data, w, h)
 }
 
-/// App / tray icon: Robo's two mint eyes on a black rounded square.
+/// App / tray icon: Nova's visor with two LED eyes on a dark rounded square.
 pub fn render_icon(size: u32, eye: Rgb) -> (Vec<u8>, u32, u32) {
     let mut data = vec![0u8; (size * size * 4) as usize];
     {
         let mut cv = Canvas { pm: PixmapMut::from_bytes(&mut data, size, size).unwrap() };
         let s = size as f32 / 32.0;
         let t = Transform::from_scale(s, s);
-        cv.fill(&rrect(0.5, 3.0, 31.0, 26.0, 13.0), &paint((0, 0, 0), 1.0), t);
-        for x in [10.5f32, 21.5] {
-            let e = oval(x, 16.0, 3.6, 5.6);
-            cv.glow(&e, eye, 0.8, t);
-            cv.fill(&e, &paint(eye, 1.0), t);
+        let head = rrect(1.0, 3.0, 30.0, 26.0, 11.0);
+        cv.fill(&head, &gradient(hex("2c313b"), hex("0b0d12"), 3.0, 29.0), t);
+        cv.stroke(&head, &paint(eye, 0.35), 0.8, t);
+        cv.fill(&rrect(4.5, 9.5, 23.0, 13.0, 6.5), &paint(hex("03050a"), 1.0), t);
+        for x in [11.5f32, 20.5] {
+            cv.led(&rrect(x - 1.7, 12.0, 3.4, 8.0, 1.7), eye, 1.0, 0.5, t);
         }
     }
     (data, size, size)
@@ -774,18 +778,17 @@ pub fn status_mood(state: &str, permission: bool) -> Option<&'static str> {
     }
 }
 
-/// Outfit for today (auto mode, all unlocked in the beta).
-pub fn auto_outfit(month: u32, day: u32, seasonal: bool) -> &'static str {
+/// Accessory for today in "auto" mode: seasonal gear, otherwise none.
+pub fn auto_gear(month: u32, day: u32, seasonal: bool) -> &'static str {
     if seasonal {
         match (month, day) {
             (12, 1..=26) => return "santa",
-            (12, 31) | (1, 1) => return "hat",
-            (10, 24..=31) => return "witch",
-            (4, 26..=27) => return "orange",
+            (12, 31) | (1, 1) => return "party",
+            (10, 24..=31) => return "horns",
             _ => {}
         }
     }
-    "crown"
+    ""
 }
 
 #[cfg(test)]
@@ -796,16 +799,27 @@ mod tests {
         let mut l = Look::default();
         for mood in ["", "focus", "curious", "surprised", "sad", "happy", "heart", "dizzy", "wink", "sleep"] {
             l.mood = mood;
-            for outfit in ["", "hat", "shades", "crown", "santa", "witch"] {
-                l.outfit = outfit;
-                let (d, w, h) = render_robo(60.0, &l);
+            for gear in ["", "halo", "shades", "headset", "crown", "santa", "party", "horns"] {
+                l.outfit = gear;
+                let (d, w, h) = render_mascot(60.0, &l);
                 assert_eq!(d.len() as u32, w * h * 4);
                 assert!(d.iter().any(|&b| b != 0));
             }
         }
-        l.body = "classic".into();
-        let (d, _, _) = render_island_eyes(1.0, &l);
-        assert!(d.iter().any(|&b| b != 0));
+        l.body = "arctic".into();
+        l.status = Some(hex("ff9a1f"));
+        l.basket = true;
+        l.wave = true;
+        l.focus_ring = Some(0.4);
+        assert!(render_mascot(60.0, &l).0.iter().any(|&b| b != 0));
+        assert!(render_island_eyes(1.0, &l).0.iter().any(|&b| b != 0));
+        assert!(render_icon(32, eye_colour("cyan")).0.iter().any(|&b| b != 0));
+    }
+    #[test]
+    fn unknown_presets_fall_back() {
+        assert_eq!(body_colours("cloud"), body_colours("graphite"));
+        assert_eq!(eye_colour("nope"), eye_colour("cyan"));
+        assert!(visor_half_width(1.0) > 29.0 && visor_half_width(-14.0) < 17.0);
     }
     #[test]
     fn dance_hash_is_stable() {
@@ -813,11 +827,11 @@ mod tests {
         assert!(dance_move("x") < 4);
     }
     #[test]
-    fn seasonal_outfits() {
-        assert_eq!(auto_outfit(12, 4, true), "santa");
-        assert_eq!(auto_outfit(10, 31, true), "witch");
-        assert_eq!(auto_outfit(6, 1, true), "crown");
-        assert_eq!(auto_outfit(12, 4, false), "crown");
+    fn seasonal_gear() {
+        assert_eq!(auto_gear(12, 4, true), "santa");
+        assert_eq!(auto_gear(10, 31, true), "horns");
+        assert_eq!(auto_gear(6, 1, true), "");
+        assert_eq!(auto_gear(12, 4, false), "");
     }
     #[test]
     fn pokes_escalate() {

@@ -131,7 +131,7 @@ pub fn chime(kind: &str, pack: &str) {
     play(render(&notes, wave, 0.012, 1.0));
 }
 
-/// Robo's voice: "hi~" / "bye-bye~" chirps (sine + a little triangle overtone).
+/// Nova's voice: "hi~" / "bye-bye~" chirps (sine + a little triangle overtone).
 pub fn voice(kind: &str, volume: f32) {
     if volume <= 0.0 {
         return;

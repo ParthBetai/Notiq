@@ -247,7 +247,7 @@ pub fn popup_menu(hwnd: HWND, items: &[(u32, &str, bool)]) -> u32 {
 
 // ---------------- icon from pixels ----------------
 
-/// Build an HICON from premultiplied RGBA pixels (e.g. Robo rendered with tiny-skia).
+/// Build an HICON from premultiplied RGBA pixels (e.g. Nova rendered with tiny-skia).
 pub fn icon_from_rgba(rgba: &[u8], w: u32, h: u32) -> HICON {
     unsafe {
         let mut bgra = Vec::with_capacity(rgba.len());

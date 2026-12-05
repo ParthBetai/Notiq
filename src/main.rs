@@ -1,4 +1,4 @@
-//! Notiq native: a Dynamic Island for Windows with Robo inside.
+//! Notiq native: a Dynamic Island for Windows with Nova inside.
 //! Main thread = Slint event loop + Win32 messages. Worker threads do all blocking I/O and
 //! post results back with `slint::invoke_from_event_loop`.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -6,12 +6,12 @@
 slint::include_modules!();
 
 mod prefs;
-mod robo;
+mod mascot;
 mod sound;
 mod win;
 
 use prefs::Prefs;
-use robo::{hex, Engine, Look, PokeResult};
+use mascot::{hex, Engine, Look, PokeResult};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -198,7 +198,7 @@ fn go(c: &Ctx, view: &str) {
         spotify_poll_now();
     }
     set_mode(c, "expanded", true);
-    refresh_robo(c, true);
+    refresh_mascot(c, true);
 }
 
 /// Something running that keeps the island at medium size?
@@ -319,9 +319,9 @@ fn update_compact(c: &Ctx) {
     st.set_compact_right(ss(right));
 }
 
-// ---------------------------------------------------------------- Robo rendering
+// ---------------------------------------------------------------- Nova rendering
 
-fn status_color(c: &Ctx) -> (Option<robo::Rgb>, bool, Option<&'static str>) {
+fn status_color(c: &Ctx) -> (Option<mascot::Rgb>, bool, Option<&'static str>) {
     let a = c.app.borrow();
     let (busy, done, err) = a.prefs.lights();
     let Some(p) = top_provider(&a) else { return (None, false, None) };
@@ -337,7 +337,7 @@ fn status_color(c: &Ctx) -> (Option<robo::Rgb>, bool, Option<&'static str>) {
             _ => return (None, false, None),
         }
     };
-    let mood = if a.prefs.faces { robo::status_mood(if ask { "question" } else { &p.state }, perm) } else { None };
+    let mood = if a.prefs.faces { mascot::status_mood(if ask { "question" } else { &p.state }, perm) } else { None };
     (Some(hex(col)), blink, mood)
 }
 
@@ -350,22 +350,24 @@ fn today() -> (u32, u32) {
 fn current_outfit(p: &Prefs) -> &'static str {
     match p.outfit.as_str() {
         "none" => "",
-        "hat" => "hat",
+        "halo" => "halo",
         "shades" => "shades",
+        "headset" => "headset",
         "crown" => "crown",
+        "party" => "party",
         _ => {
             let (m, d) = today();
-            robo::auto_outfit(m, d, p.seasonal)
+            mascot::auto_gear(m, d, p.seasonal)
         }
     }
 }
 
-/// Recompute Robo's look and push images to the UI when something visibly changed.
-fn refresh_robo(c: &Ctx, force: bool) {
+/// Recompute Nova's look and push images to the UI when something visibly changed.
+fn refresh_mascot(c: &Ctx, force: bool) {
     let st = c.ui.global::<St>();
     let (status, blink_busy, smood) = status_color(c);
     let scale = c.ui.window().scale_factor().max(1.0);
-    let (eye_img, robo_img) = {
+    let (eye_img, big_img) = {
         let mut a = c.app.borrow_mut();
         let t = a.t0.elapsed().as_secs_f32() * 1000.0;
         // pointer -> look target for the island eyes
@@ -379,10 +381,10 @@ fn refresh_robo(c: &Ctx, force: bool) {
         let idle_ms = (a.prefs.sleep_min as f32) * 60_000.0;
         let sleeping = a.prefs.sleep && status.is_none() && !a.music.is_playing && a.prefs.focus_end <= nq_common::now_ms() && !a.inside && t - a.engine.last_activity > idle_ms;
         let dance = a.prefs.dance && a.music.is_playing && smood.is_none();
-        a.engine.dance_move = if dance { a.music.track.as_ref().map(|tr| robo::dance_move(if tr.id.is_empty() { &tr.name } else { &tr.id })) } else { None };
+        a.engine.dance_move = if dance { a.music.track.as_ref().map(|tr| mascot::dance_move(if tr.id.is_empty() { &tr.name } else { &tr.id })) } else { None };
         let mut look = Look {
             body: a.prefs.body.clone(),
-            eye: robo::eye_colour(&a.prefs.eye),
+            eye: mascot::eye_colour(&a.prefs.eye),
             status,
             outfit: current_outfit(&a.prefs),
             ..Default::default()
@@ -420,12 +422,12 @@ fn refresh_robo(c: &Ctx, force: bool) {
             return;
         }
         a.last_look = sig;
-        let eyes = robo::to_image(robo::render_island_eyes(scale, &look));
+        let eyes = mascot::to_image(mascot::render_island_eyes(scale, &look));
         let view = st.get_view();
         let big = if st.get_mode() == "expanded" && view == "chat" {
             look.look_x = lx * 1.8;
             look.look_y = ly * 3.5;
-            Some(robo::to_image(robo::render_robo(60.0 * scale, &look)))
+            Some(mascot::to_image(mascot::render_mascot(60.0 * scale, &look)))
         } else {
             None
         };
@@ -433,10 +435,10 @@ fn refresh_robo(c: &Ctx, force: bool) {
     };
     st.set_eyes(eye_img.clone());
     st.set_eyes_small(eye_img);
-    if let Some(img) = robo_img {
-        st.set_robo(img);
-        st.set_robo_w(robo::BOX_W * 60.0 / 82.0);
-        st.set_robo_h(robo::BOX_H * 60.0 / 82.0);
+    if let Some(img) = big_img {
+        st.set_nova(img);
+        st.set_nova_w(mascot::BOX_W * 60.0 / 82.0);
+        st.set_nova_h(mascot::BOX_H * 60.0 / 82.0);
     }
     st.set_status_on(status.is_some());
 }
@@ -450,14 +452,14 @@ fn settings_preview(c: &Ctx) {
         return;
     }
     let a = c.app.borrow();
-    let look = Look { body: a.prefs.body.clone(), eye: robo::eye_colour(&a.prefs.eye), outfit: current_outfit(&a.prefs), ..Default::default() };
+    let look = Look { body: a.prefs.body.clone(), eye: mascot::eye_colour(&a.prefs.eye), outfit: current_outfit(&a.prefs), ..Default::default() };
     let mut look = look;
     look.mood = a.engine.feel.map(|f| f.0).unwrap_or("");
     look.look_x = a.engine.look_x;
     look.look_y = a.engine.look_y;
     let scale = c.settings.window().scale_factor().max(1.0);
     drop(a);
-    c.settings.global::<Cfg>().set_preview(robo::to_image(robo::render_robo(80.0 * scale, &look)));
+    c.settings.global::<Cfg>().set_preview(mascot::to_image(mascot::render_mascot(80.0 * scale, &look)));
 }
 
 // ---------------------------------------------------------------- frame loop
@@ -605,7 +607,7 @@ fn frame(c: &Ctx) {
         }
     }
 
-    // ---- buddy: Robo carried out of the island ----
+    // ---- buddy: Nova carried out of the island ----
     if c.app.borrow().carrying {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
         let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 != 0;
@@ -637,7 +639,7 @@ fn frame(c: &Ctx) {
         }
     }
 
-    refresh_robo(c, false);
+    refresh_mascot(c, false);
     update_region(c);
 
     // ---- go idle when nothing moves ----
@@ -859,7 +861,7 @@ fn on_monitor(c: &Ctx, state: nq_hooks::MonitorState) {
     limit_warning(c);
     push_monitor(c);
     settle(c);
-    refresh_robo(c, true);
+    refresh_mascot(c, true);
     go_fast(c);
 }
 
@@ -1212,7 +1214,7 @@ fn push_clips(c: &Ctx) {
     c.ui.global::<St>().set_clips(model(v));
 }
 
-// ---------------------------------------------------------------- Robo chat + buddy
+// ---------------------------------------------------------------- Nova chat + buddy
 
 fn push_chat(c: &Ctx) {
     let a = c.app.borrow();
@@ -1257,22 +1259,22 @@ fn chat_send(c: &Ctx, text: String) {
                         let msg = format!("{why}\n\nI'd change: {}. Shall I do it?", files.join(", "));
                         return ui_do(move |c| {
                             c.app.borrow_mut().fix = Some((dir, edits));
-                            robo_says(c, msg);
+                            nova_says(c, msg);
                         });
                     }
-                    Ok((why, _)) => return ui_do(move |c| robo_says(c, if why.is_empty() { "I couldn't find a safe fix.".into() } else { why })),
-                    Err(e) => return ui_do(move |c| robo_says(c, e)),
+                    Ok((why, _)) => return ui_do(move |c| nova_says(c, if why.is_empty() { "I couldn't find a safe fix.".into() } else { why })),
+                    Err(e) => return ui_do(move |c| nova_says(c, e)),
                 }
             }
         }
         let answer = nq_buddy::ask(&text, &history, ctx.as_ref()).unwrap_or_else(|e| e);
-        ui_do(move |c| robo_says(c, answer));
+        ui_do(move |c| nova_says(c, answer));
     });
 }
 
-fn robo_says(c: &Ctx, text: String) {
+fn nova_says(c: &Ctx, text: String) {
     let t = now(c);
-    c.app.borrow_mut().chat.push(nq_buddy::ChatMsg { role: "robo".into(), text });
+    c.app.borrow_mut().chat.push(nq_buddy::ChatMsg { role: "nova".into(), text });
     c.app.borrow_mut().engine.hop(t);
     c.ui.global::<St>().set_chat_busy(false);
     chime(c, "reply");
@@ -1313,19 +1315,12 @@ fn sync_settings(c: &Ctx) {
     cfg.set_body(ss(&p.body));
     cfg.set_outfit(ss(&p.outfit));
     cfg.set_eyes(model(
-        [("mint", "e3ffd4"), ("white", "ffffff"), ("blue", "8fd3ff"), ("pink", "ffb3d9"), ("purple", "c9a7ff"), ("yellow", "fff3a3")].iter().map(|(id, h)| chip(id, "", Some(h), p.eye == *id)).collect(),
+        mascot::ACCENTS.iter().map(|(id, h)| chip(id, "", Some(h), p.eye == *id)).collect(),
     ));
     cfg.set_bodies(model(
-        ["cloud", "mint", "sky", "rose", "classic", "night", "blue", "purple", "pink", "gold"]
-            .iter()
-            .map(|id| {
-                let (s1, s2, blob) = robo::body_colours(id);
-                let cc = if blob { s2 } else { s1 };
-                chip(id, &(id[..1].to_uppercase() + &id[1..]), Some(&format!("{:02x}{:02x}{:02x}", cc.0, cc.1, cc.2)), p.body == *id)
-            })
-            .collect(),
+        mascot::BODIES.iter().map(|(id, top, _)| chip(id, &(id[..1].to_uppercase() + &id[1..]), Some(top), p.body == *id)).collect(),
     ));
-    cfg.set_outfits(model([("auto", "Best"), ("none", "None"), ("hat", "Party hat"), ("shades", "Sunglasses"), ("crown", "Crown")].iter().map(|(id, l)| chip(id, l, None, p.outfit == *id)).collect()));
+    cfg.set_outfits(model([("auto", "Seasonal"), ("none", "None"), ("halo", "Halo"), ("shades", "Visor"), ("headset", "Headset"), ("crown", "Crown"), ("party", "Party")].iter().map(|(id, l)| chip(id, l, None, p.outfit == *id)).collect()));
     cfg.set_moods(model(
         [("happy", "😊 Happy"), ("heart", "😍 In love"), ("surprised", "😮 Surprised"), ("curious", "🤔 Curious"), ("focus", "🧐 Focused"), ("wink", "😉 Wink"), ("sad", "😢 Sad"), ("dizzy", "😵 Dizzy"), ("sleep", "😴 Sleepy")]
             .iter()
@@ -1376,7 +1371,7 @@ fn sync_settings(c: &Ctx) {
     }));
     cfg.set_spotify_connected(nq_spotify::is_connected());
     cfg.set_autostart(win::autostart_get());
-    c.ui.global::<St>().set_robo_name(ss(&p.name));
+    c.ui.global::<St>().set_nova_name(ss(&p.name));
     let (_, _, _, _, f) = p.timings();
     c.ui.global::<St>().set_anim_ms((380.0 * f) as i32);
     c.ui.global::<St>().set_sound_volume(p.sound_volume);
@@ -1419,7 +1414,7 @@ fn set_pref_bool(c: &Ctx, key: &str, v: bool) {
         p.save();
     }
     sync_settings(c);
-    refresh_robo(c, true);
+    refresh_mascot(c, true);
 }
 
 fn set_pref_str(c: &Ctx, key: &str, v: &str) {
@@ -1483,7 +1478,7 @@ fn set_pref_str(c: &Ctx, key: &str, v: &str) {
         info_refresh();
     }
     sync_settings(c);
-    refresh_robo(c, true);
+    refresh_mascot(c, true);
     go_fast(c);
 }
 
@@ -1715,7 +1710,7 @@ fn wire(c: &Rc<Ctx>) {
         }
         go_fast(&c);
     });
-    st.on_robo_drag_start(|| {
+    st.on_nova_drag_start(|| {
         let c = ctx();
         c.app.borrow_mut().carrying = true;
         go_fast(&c);
@@ -1918,7 +1913,7 @@ fn wire(c: &Rc<Ctx>) {
         let c = ctx();
         let Some((dir, edits)) = c.app.borrow_mut().fix.take() else { return };
         push_chat(&c);
-        robo_says(&c, "On it! Watch the file…".into());
+        nova_says(&c, "On it! Watch the file…".into());
         c.ui.global::<St>().set_chat_busy(true);
         std::thread::spawn(move || {
             let r = nq_buddy::apply_fix(&dir, &edits, |_| {});
@@ -1930,7 +1925,7 @@ fn wire(c: &Rc<Ctx>) {
                     }
                     Err(e) => e,
                 };
-                robo_says(c, msg);
+                nova_says(c, msg);
             });
         });
     });
@@ -1938,7 +1933,7 @@ fn wire(c: &Rc<Ctx>) {
         let c = ctx();
         c.app.borrow_mut().fix = None;
         nq_buddy::cancel();
-        robo_says(&c, "Okay, I won't touch anything.".into());
+        nova_says(&c, "Okay, I won't touch anything.".into());
     });
 
     let cfg = c.settings.global::<Cfg>();
@@ -2023,13 +2018,13 @@ fn main() {
     c.ui.global::<St>().set_focus_chosen_min((c.app.borrow().prefs.focus_sec / 60) as i32);
     push_files(&c, nq_extras::tray_get());
     tick(&c);
-    refresh_robo(&c, true);
+    refresh_mascot(&c, true);
 
     // window setup happens once the native window exists
     c.ui.show().expect("show island");
 
     // app icon + tray + hotkeys + clipboard
-    let (icon_px, iw, ih) = robo::render_icon(32, robo::eye_colour("mint"));
+    let (icon_px, iw, ih) = mascot::render_icon(32, mascot::eye_colour("cyan"));
     let icon = win::icon_from_rgba(&icon_px, iw, ih);
     ICON.with(|i| i.set(icon.0 as isize));
     let msg_hwnd = win::create_message_window(on_win_event);
@@ -2037,7 +2032,7 @@ fn main() {
     win::tray_add(msg_hwnd, icon);
     win::register_hotkeys(msg_hwnd);
 
-    // drag files onto the island -> tray; hovering shows Robo's basket
+    // drag files onto the island -> tray; hovering shows Nova's carry crate
     {
         use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
         let pending: Rc<RefCell<Vec<String>>> = Rc::default();

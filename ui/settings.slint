@@ -2,13 +2,13 @@
 import { Pal, Icon, Btn, Card, Field, Switch, Chip, ChipV } from "common.slint";
 
 export global Cfg {
-    in-out property <string> page: "robo";
+    in-out property <string> page: "nova";
     in property <image> preview;
     in property <string> version: "2.0.0";
-    // Robo
-    in-out property <string> name: "Notiq";
-    in property <string> eye: "mint";
-    in property <string> body: "cloud";
+    // Nova
+    in-out property <string> name: "Nova";
+    in property <string> eye: "cyan";
+    in property <string> body: "graphite";
     in property <string> outfit: "auto";
     in property <[ChipV]> eyes;
     in property <[ChipV]> bodies;
@@ -202,7 +202,7 @@ export component SettingsWindow inherits Window {
                     horizontal-alignment: center;
                 }
                 Rectangle { height: 12px; }
-                NavItem { id: "robo"; label: "Robo"; icon: "chat"; }
+                NavItem { id: "nova"; label: "Nova"; icon: "chat"; }
                 NavItem { id: "general"; label: "General"; icon: "gear"; }
                 NavItem { id: "ai"; label: "Claude & Codex"; icon: "claude"; }
                 NavItem { id: "music"; label: "Music"; icon: "music"; }
@@ -218,16 +218,16 @@ export component SettingsWindow inherits Window {
                 spacing: 4px;
                 alignment: start;
 
-                if Cfg.page == "robo": VerticalLayout {
+                if Cfg.page == "nova": VerticalLayout {
                     Group {
                         title: "Name";
                         Row {
-                            title: "What's his name?";
-                            help: "He says it when he says hi";
+                            title: "What's your mascot called?";
+                            help: "Shown in the chat and when it says hi";
                             nm := Field {
                                 width: 150px;
                                 text: Cfg.name;
-                                placeholder: "Notiq";
+                                placeholder: "Nova";
                                 accepted(t) => { Cfg.set-str("name", t); }
                             }
                             Btn {
@@ -239,13 +239,13 @@ export component SettingsWindow inherits Window {
                     Group {
                         title: "Look";
                         Row {
-                            title: "Eye colour";
-                            help: "When nothing is going on";
+                            title: "LED colour";
+                            help: "Eyes, rim light and hover glow";
                             Chips { items: Cfg.eyes; key: "eye"; }
                         }
                         Row {
-                            title: "Body colour";
-                            help: "Pick what suits him";
+                            title: "Shell";
+                            help: "The finish of the head";
                         }
                         Rectangle {
                             height: 70px;
@@ -260,18 +260,18 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         Row {
-                            title: "Traffic-light eyes";
+                            title: "Status colours";
                             help: "The colour for each state: working or a question, done, error";
                             Chip { text: "Classic"; on: Cfg.palette == "classic"; clicked => { Cfg.set-str("palette", "classic"); } }
                             Chip { text: "Soft"; on: Cfg.palette == "soft"; clicked => { Cfg.set-str("palette", "soft"); } }
                             Chip { text: "Colour-blind"; on: Cfg.palette == "colorblind"; clicked => { Cfg.set-str("palette", "colorblind"); } }
                         }
                         Row {
-                            title: "Outfit";
-                            help: Cfg.done-count + " tasks done. Every outfit is unlocked in this version.";
+                            title: "Accessory";
+                            help: Cfg.done-count + " tasks done";
                             Chips { items: Cfg.outfits; key: "outfit"; }
                         }
-                        Toggle { title: "Seasonal outfits"; help: "Santa hat, witch hat, orange crown on King's Day"; key: "seasonal"; value: Cfg.seasonal; }
+                        Toggle { title: "Seasonal accessories"; help: "Santa hat in December, party hat at New Year, neon horns at Halloween"; key: "seasonal"; value: Cfg.seasonal; }
                     }
                     Group {
                         title: "Behaviour";
@@ -292,7 +292,7 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                        Toggle { title: "Blinking"; help: "He blinks now and then"; key: "blink"; value: Cfg.blink; }
+                        Toggle { title: "Blinking"; help: "Blinks now and then"; key: "blink"; value: Cfg.blink; }
                         Toggle { title: "Dancing to music"; help: "Moves along when Spotify plays"; key: "dance"; value: Cfg.dance; }
                         Toggle { title: "Sleep effect"; help: "Falls asleep when nothing happens"; key: "sleep"; value: Cfg.sleep; }
                         Row {
@@ -322,7 +322,7 @@ export component SettingsWindow inherits Window {
                             Chip { text: "Fast"; on: Cfg.speed == "fast"; clicked => { Cfg.set-str("speed", "fast"); } }
                             Chip { text: "Normal"; on: Cfg.speed == "normal"; clicked => { Cfg.set-str("speed", "normal"); } }
                         }
-                        Toggle { title: "Confetti"; help: "For long tasks, finished focus and new outfits"; key: "confetti"; value: Cfg.confetti; }
+                        Toggle { title: "Confetti"; help: "For long tasks and finished focus blocks"; key: "confetti"; value: Cfg.confetti; }
                     }
                     Group {
                         title: "Sounds & notifications";
@@ -407,7 +407,7 @@ export component SettingsWindow inherits Window {
                         }
                         Row {
                             title: "Reset everything";
-                            help: "Set all these choices back to default (Robo's name and look stay)";
+                            help: "Set all these choices back to default (your mascot's name and look stay)";
                             Btn { text: "Reset"; clicked => { Cfg.action("reset"); } }
                         }
                     }
@@ -481,7 +481,7 @@ export component SettingsWindow inherits Window {
                         }
                         Row {
                             title: "Quit";
-                            help: "Quits Notiq completely. Also possible via Robo next to the clock.";
+                            help: "Quits Notiq completely. Also possible from the Notiq icon next to the clock.";
                             Btn { text: "Quit"; fg: #ff6961; clicked => { Cfg.action("quit"); } }
                         }
                     }
@@ -494,7 +494,7 @@ export component SettingsWindow inherits Window {
                         title: "Privacy";
                         Row {
                             title: "Everything stays on your PC";
-                            help: "Claude Code and Codex status is read locally. Robo's answers come from the AI you connected. Spotify, weather and calendar talk directly to that service.";
+                            help: "Claude Code and Codex status is read locally. Nova's answers come from the AI you connected. Spotify, weather and calendar talk directly to that service.";
                         }
                     }
                 }
