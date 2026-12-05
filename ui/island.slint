@@ -1,6 +1,8 @@
 // The Dynamic Island: one transparent 860×320 window, island hanging from the top edge.
 import { Pal, Icon, Btn, Card, Field, StepV, OptionV, QuestionV, HistV, ProvV, FileV, ClipV, MsgV, DeviceV } from "common.slint";
 
+export struct ConfettiV { x: length, y: length, w: length, h: length, c: color }
+
 export global St {
     // ---- island ----
     in-out property <string> mode: "intro";      // intro | rest | compact | expanded | out
@@ -95,6 +97,10 @@ export global St {
     in property <image> mirror;
     in property <bool> mirror-live;
     in property <string> mirror-error;
+    // ---- home screen + confetti ----
+    in property <[string]> home-apps: ["focus", "tray", "clips", "note", "chat"];
+    in property <bool> home-info: true;
+    in property <[ConfettiV]> confetti;
 
     // ---- callbacks to Rust ----
     callback island-clicked();
@@ -609,7 +615,7 @@ component HomePage inherits Rectangle {
         }
     }
     // info line
-    Text {
+    if St.home-info: Text {
         x: 4px;
         y: 96px;
         width: parent.width - 8px;
@@ -618,32 +624,36 @@ component HomePage inherits Rectangle {
         font-size: 11px;
         overflow: elide;
     }
-    // quick apps
+    // quick apps (chosen in Settings → General → Home screen)
+    pure function app-label(id: string) -> string {
+        return id == "focus" ? (St.focus-active ? St.focus-label : "Focus") : id == "tray" ? (St.files.length > 0 ? "Tray · " + St.files.length : "Tray")
+            : id == "clips" ? "Clipboard" : id == "note" ? "Note" : id == "chat" ? St.nova-name : id == "spotify" ? "Music" : id == "mirror" ? "Mirror" : id;
+    }
+    pure function app-icon(id: string) -> string {
+        return id == "focus" ? "timer" : id == "clips" ? "copy" : id == "spotify" ? "music" : id == "mirror" ? "eye" : id;
+    }
+    pure function app-color(id: string) -> color {
+        return id == "focus" ? Pal.focus : id == "tray" ? Pal.tray : id == "clips" ? Pal.clips : id == "note" ? Pal.note : id == "chat" ? Pal.nova : id == "spotify" ? Pal.music : #64d2ff;
+    }
     HorizontalLayout {
-        y: 116px;
+        y: St.home-info ? 116px : 100px;
         height: 46px;
         spacing: 8px;
-        for app in [
-            { id: "focus", label: St.focus-active ? St.focus-label : "Focus", icon: "timer", c: Pal.focus },
-            { id: "tray", label: St.files.length > 0 ? "Tray · " + St.files.length : "Tray", icon: "tray", c: Pal.tray },
-            { id: "clips", label: "Clipboard", icon: "copy", c: Pal.clips },
-            { id: "note", label: "Note", icon: "note", c: Pal.note },
-            { id: "chat", label: St.nova-name, icon: "chat", c: Pal.nova },
-        ]: Tile {
-            clicked => { St.go(app.id); }
+        for id in St.home-apps: Tile {
+            clicked => { St.go(id); }
             Icon {
                 x: 10px;
                 y: (parent.height - self.height) / 2;
                 size: 17px;
-                name: app.icon;
-                color: app.c;
+                name: root.app-icon(id);
+                color: root.app-color(id);
             }
             Text {
                 x: 33px;
                 width: parent.width - 38px;
                 height: parent.height;
                 vertical-alignment: center;
-                text: app.label;
+                text: root.app-label(id);
                 color: #e8eee4;
                 font-size: 11px;
                 font-weight: 600;
@@ -747,7 +757,7 @@ component ClaudePage inherits Rectangle {
                 horizontal-alignment: center;
             }
             Text {
-                text: "Notiq adds a few local hooks to your " + (St.ai-tab == "codex" ? "~/.codex/hooks.json" : "~/.claude/settings.json") + " (a backup is made). Nothing leaves your PC.";
+                text: "Notiq adds a few local hooks to your " + (St.ai-tab == "codex" ? "~/.codex/hooks.json" : St.ai-tab == "antigravity" ? "~/.gemini/config/hooks.json" : "~/.claude/settings.json") + " (a backup is made). Nothing leaves your PC.";
                 color: Pal.label2;
                 font-size: 11px;
                 wrap: word-wrap;
@@ -2074,5 +2084,14 @@ export component Island inherits Window {
                 }
             }
         }
+    }
+    // confetti (Rust moves the pieces; the window region opens up while it falls)
+    for p in St.confetti: Rectangle {
+        x: p.x;
+        y: p.y;
+        width: p.w;
+        height: p.h;
+        border-radius: 1px;
+        background: p.c;
     }
 }

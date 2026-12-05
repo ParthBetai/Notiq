@@ -82,6 +82,12 @@ struct App {
     toast_until: f32,
     camera: Option<nq_camera::Camera>,
     last_greet: usize,
+    // confetti start, Nova's carry picture, audio level (0..1), last memory trim
+    confetti_at: Option<f32>,
+    overlay: HWND,
+    audio_level: f32,
+    trimmed_at: f32,
+    interval: u64,
     // rendering
     last_look: (f32, f32, &'static str, f32),
     region: Vec<(i32, i32, i32, i32, i32)>,
@@ -95,6 +101,8 @@ struct Ctx {
     app: RefCell<App>,
     frame_timer: slint::Timer,
     note_timer: slint::Timer,
+    /// Runs only while music plays (the visualizer and Nova's dance follow the real audio level).
+    bars_timer: slint::Timer,
 }
 
 thread_local! {
@@ -402,7 +410,7 @@ fn refresh_mascot(c: &Ctx, force: bool) {
         let ly = ((cy as f32 - ey) / (200.0 * s)).clamp(-1.0, 1.0) * 0.8;
         let idle_ms = (a.prefs.sleep_min as f32) * 60_000.0;
         let sleeping = a.prefs.sleep && status.is_none() && !a.music.is_playing && a.prefs.focus_end <= nq_common::now_ms() && !a.inside && t - a.engine.last_activity > idle_ms;
-        let dance = a.prefs.dance && a.music.is_playing && smood.is_none();
+        let dance = a.prefs.dance && a.music.is_playing && smood.is_none() && a.audio_level > 0.04;
         a.engine.dance_move = if dance { a.music.track.as_ref().map(|tr| mascot::dance_move(if tr.id.is_empty() { &tr.name } else { &tr.id })) } else { None };
         let mut look = Look {
             body: a.prefs.body.clone(),
@@ -490,6 +498,7 @@ fn go_fast(c: &Ctx) {
     let mut a = c.app.borrow_mut();
     if !a.fast {
         a.fast = true;
+        a.interval = 33;
         c.frame_timer.set_interval(Duration::from_millis(33));
     }
 }
@@ -630,6 +639,8 @@ fn frame(c: &Ctx) {
     }
 
     // ---- buddy: Nova carried out of the island ----
+    carry_overlay(c, cx, cy, scale);
+    confetti_frame(c, t, scale);
     if c.app.borrow().carrying {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
         let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 != 0;
@@ -667,14 +678,22 @@ fn frame(c: &Ctx) {
     // ---- go idle when nothing moves ----
     let animating = {
         let a = c.app.borrow();
-        a.engine.animating(t) || a.hello_at.is_some() || a.bye_at.is_some() || a.carrying || st.get_status_on() && status_color(c).1
+        a.engine.animating(t) || a.hello_at.is_some() || a.bye_at.is_some() || a.carrying || a.confetti_at.is_some() || st.get_status_on() && status_color(c).1
     };
     let settling = (c.ui.get_iw() - c.ui.get_target_w()).abs() > 0.5 || (c.ui.get_ih() - c.ui.get_target_h()).abs() > 0.5;
     let want_fast = animating || settling || m == "intro" || inside;
+    // resting with the pointer far away: the eyes only need a slow look now and then
+    let far = m == "rest" && (ly > 260.0 || (lx - PANEL_W / 2.0).abs() > 460.0);
+    let want = if want_fast { 33 } else if far { 250 } else { 120 };
     let mut a = c.app.borrow_mut();
-    if a.fast != want_fast {
-        a.fast = want_fast;
-        c.frame_timer.set_interval(Duration::from_millis(if want_fast { 33 } else { 120 }));
+    a.fast = want_fast;
+    if a.interval != want {
+        a.interval = want;
+        c.frame_timer.set_interval(Duration::from_millis(want));
+    }
+    if m == "rest" && !want_fast && t - a.trimmed_at > 120_000.0 {
+        a.trimmed_at = t;
+        win::trim_memory();
     }
 }
 
@@ -713,6 +732,9 @@ fn update_region(c: &Ctx) {
     if st.get_mode() == "out" {
         rects.clear();
         rects.push((0, 0, 1, 1, 0));
+    }
+    if c.app.borrow().confetti_at.is_some() {
+        rects.push((0, 0, (PANEL_W * s) as i32, (320.0 * s) as i32, 0));
     }
     let mut a = c.app.borrow_mut();
     if a.region != rects {
@@ -815,6 +837,7 @@ fn focus_finished(c: &Ctx, len: u64) {
     };
     notify(c, "Focus done!", &format!("{} focused. Take a short break.", mmss(len / 1000)));
     chime(c, "party");
+    confetti(c);
     if earned {
         badge(c, "focus");
     }
@@ -908,6 +931,9 @@ fn task_done(c: &Ctx, elapsed: u64) {
     }
     for b in new_badges {
         badge(c, b);
+    }
+    if elapsed >= 300 {
+        confetti(c); // a long task finished
     }
 }
 
@@ -1056,13 +1082,19 @@ fn with_monitor(c: &Ctx, f: impl FnOnce(&nq_hooks::Monitor, &str) -> Result<(), 
 static SPOTIFY_KICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static MUSIC_PAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+static SPOTIFY: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+
 fn spotify_poll_now() {
     SPOTIFY_KICK.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(t) = SPOTIFY.get() {
+        t.unpark();
+    }
 }
 
 fn spotify_thread() {
-    std::thread::spawn(|| loop {
-        if nq_spotify::is_connected() {
+    let h = std::thread::spawn(|| loop {
+        let connected = nq_spotify::is_connected();
+        if connected {
             match nq_spotify::state() {
                 Ok(s) => {
                     let cover_url = s.track.as_ref().map(|t| t.image_url.clone()).unwrap_or_default();
@@ -1079,14 +1111,18 @@ fn spotify_thread() {
         } else {
             ui_do(|c| on_music(c, nq_spotify::SpotifyState::default()));
         }
+        // woken early by spotify_poll_now(); not connected = sleep until you connect
         let fast = MUSIC_PAGE.load(std::sync::atomic::Ordering::Relaxed);
-        for _ in 0..if fast { 22 } else { 40 } {
-            std::thread::sleep(Duration::from_millis(100));
-            if SPOTIFY_KICK.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                break;
+        if !SPOTIFY_KICK.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            if connected {
+                std::thread::park_timeout(Duration::from_millis(if fast { 2200 } else { 4000 }));
+            } else {
+                std::thread::park();
             }
         }
+        SPOTIFY_KICK.store(false, std::sync::atomic::Ordering::Relaxed);
     });
+    let _ = SPOTIFY.set(h.thread().clone());
 }
 
 static LAST_COVER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -1107,7 +1143,14 @@ fn on_music(c: &Ctx, s: nq_spotify::SpotifyState) {
     st.set_music_error(ss(""));
     let was = c.app.borrow().music.is_playing;
     c.app.borrow_mut().music = s;
-    if was != c.app.borrow().music.is_playing {
+    let playing = c.app.borrow().music.is_playing;
+    if was != playing {
+        if playing {
+            c.bars_timer.start(slint::TimerMode::Repeated, Duration::from_millis(160), || bars_tick(&ctx()));
+        } else {
+            c.bars_timer.stop();
+            c.app.borrow_mut().audio_level = 0.0;
+        }
         settle(c);
         go_fast(c);
     }
@@ -1122,13 +1165,17 @@ fn on_cover(c: &Ctx, cv: nq_spotify::Cover) {
     st.set_music_color(slint::Color::from_rgb_u8(cv.color.0, cv.color.1, cv.color.2));
 }
 
-/// Animate the visualizer bars while music plays (no audio capture: a gentle pseudo-random dance).
+/// While music plays: the visualizer bars and Nova's dance follow the real output level (peak meter, no recording).
 fn bars_tick(c: &Ctx) {
-    if !c.app.borrow().music.is_playing {
-        return;
-    }
+    let peak = nq_extras::audio_peak().clamp(0.0, 1.0);
+    let level = {
+        let mut a = c.app.borrow_mut();
+        a.audio_level = a.audio_level * 0.5 + peak.sqrt() * 0.5; // smooth, and lift quiet music
+        a.engine.dance_energy = 0.35 + 1.3 * a.audio_level;
+        a.audio_level
+    };
     let t = now(c) / 1000.0;
-    let v: Vec<f32> = (0..6).map(|i| 0.25 + 0.75 * (0.5 + 0.5 * (t * (5.0 + i as f32 * 1.7) + i as f32 * 2.1).sin()).powf(1.5)).collect();
+    let v: Vec<f32> = (0..6).map(|i| (level * (0.55 + 0.45 * (t * (5.0 + i as f32 * 1.7) + i as f32 * 2.1).sin().abs()) * 1.3).clamp(0.12, 1.0)).collect();
     c.ui.global::<St>().set_bars(model(v));
 }
 
@@ -1435,6 +1482,13 @@ fn sync_settings(c: &Ctx) {
         Some(e) => format!("Connected to {}. {} sees the file you're in and applies fixes you approve, with undo.", if e["app"].as_str().unwrap_or("").contains("antigravity") { "Antigravity" } else { "VS Code" }, p.name),
         None => format!("Lets {} see the file you're working on and apply fixes you approve, with undo.", p.name),
     }));
+    cfg.set_home_apps(model(
+        [("focus", "Focus"), ("tray", "Tray"), ("clips", "Clipboard"), ("note", "Note"), ("chat", p.name.as_str()), ("spotify", "Music"), ("mirror", "Mirror")]
+            .iter()
+            .map(|(id, l)| chip(id, l, None, p.home_apps.iter().any(|x| x == id)))
+            .collect(),
+    ));
+    cfg.set_home_info(p.home_info);
     cfg.set_greet(p.greet);
     cfg.set_user_name(ss(&p.user_name));
     cfg.set_msg_whatsapp(p.msg_whatsapp);
@@ -1451,6 +1505,8 @@ fn sync_settings(c: &Ctx) {
     cfg.set_spotify_connected(nq_spotify::is_connected());
     cfg.set_autostart(win::autostart_get());
     c.ui.global::<St>().set_nova_name(ss(&p.name));
+    c.ui.global::<St>().set_home_apps(model(p.home_apps.iter().map(ss).collect()));
+    c.ui.global::<St>().set_home_info(p.home_info);
     let (_, _, _, _, f) = p.timings();
     c.ui.global::<St>().set_anim_ms((380.0 * f) as i32);
     c.ui.global::<St>().set_sound_volume(p.sound_volume);
@@ -1489,6 +1545,7 @@ fn set_pref_bool(c: &Ctx, key: &str, v: bool) {
             "batteryWarn" => p.battery_warn = v,
             "testMode" => p.test_mode = v,
             "greet" => p.greet = v,
+            "homeInfo" => p.home_info = v,
             "msgWhatsapp" => p.msg_whatsapp = v,
             "msgInstagram" => p.msg_instagram = v,
             "msgEmail" => p.msg_email = v,
@@ -1566,6 +1623,13 @@ fn set_pref_str(c: &Ctx, key: &str, v: &str) {
             match key {
                 "name" => p.name = v.trim().chars().take(18).collect::<String>(),
                 "userName" => p.user_name = v.trim().chars().take(24).collect::<String>(),
+                "homeApp" => {
+                    if let Some(i) = p.home_apps.iter().position(|x| x == v) {
+                        p.home_apps.remove(i);
+                    } else if p.home_apps.len() < 5 {
+                        p.home_apps.push(v.into());
+                    }
+                }
                 "eye" => p.eye = v.into(),
                 "body" => p.body = v.into(),
                 "palette" => p.palette = v.into(),
@@ -1675,9 +1739,12 @@ fn settings_action(c: &Ctx, action: &str) {
         "test:focus" => focus_start(c, 60),
         "test:party" => {
             chime(c, "party");
-            let mut a = c.app.borrow_mut();
-            a.engine.hop(t);
-            a.engine.heart(t, 1500.0);
+            {
+                let mut a = c.app.borrow_mut();
+                a.engine.hop(t);
+                a.engine.heart(t, 1500.0);
+            }
+            confetti(c);
         }
         _ => {}
     }
@@ -2095,6 +2162,78 @@ fn wire(c: &Rc<Ctx>) {
     cfg.on_action(|a| settings_action(&ctx(), &a));
 }
 
+// ---------------------------------------------------------------- confetti & carry picture
+
+const CONFETTI_MS: f32 = 2600.0;
+
+fn confetti(c: &Ctx) {
+    if !c.app.borrow().prefs.confetti {
+        return;
+    }
+    let t = now(c);
+    c.app.borrow_mut().confetti_at = Some(t);
+    go_fast(c);
+}
+
+/// Pieces burst from the island and fall: positions are a pure function of time, so nothing is stored.
+fn confetti_pieces(k: f32) -> Vec<(f32, f32, f32, f32, usize)> {
+    (0..48u32)
+        .map(|i| {
+            let r = |n: u32| ((i.wrapping_mul(2_654_435_761) ^ n.wrapping_mul(40_503)) % 1000) as f32 / 1000.0;
+            let (vx, vy) = ((r(1) - 0.5) * 520.0, -120.0 * r(2));
+            let x = PANEL_W / 2.0 + (r(3) - 0.5) * 120.0 + vx * k;
+            let y = 34.0 + vy * k + 130.0 * k * k;
+            let flutter = (k * (6.0 + 6.0 * r(4)) + i as f32).cos().abs();
+            (x, y, 2.0 + 6.0 * flutter, 4.0 + 2.0 * r(5), i as usize)
+        })
+        .collect()
+}
+
+fn confetti_frame(c: &Ctx, t: f32, _scale: f32) {
+    let Some(start) = c.app.borrow().confetti_at else { return };
+    let st = c.ui.global::<St>();
+    if t - start > CONFETTI_MS {
+        c.app.borrow_mut().confetti_at = None;
+        st.set_confetti(model(vec![]));
+        return;
+    }
+    const COLS: [&str; 7] = ["ff375f", "ffd60a", "30d158", "0a84ff", "bf5af2", "ff9f0a", "64d2ff"];
+    let fade = (1.0 - (t - start - (CONFETTI_MS - 600.0)) / 600.0).clamp(0.0, 1.0);
+    let v = confetti_pieces((t - start) / 1000.0)
+        .into_iter()
+        .map(|(x, y, w, h, i)| ConfettiV { x, y, w, h, c: color(COLS[i % COLS.len()]).with_alpha(fade) })
+        .collect();
+    st.set_confetti(model(v));
+}
+
+/// While you carry Nova out of the island, a small Nova follows the cursor (a click-through layered window).
+fn carry_overlay(c: &Ctx, cx: i32, cy: i32, scale: f32) {
+    let (carrying, overlay) = {
+        let a = c.app.borrow();
+        (a.carrying, a.overlay)
+    };
+    if !carrying {
+        if !overlay.is_invalid() {
+            win::overlay_close(overlay);
+            c.app.borrow_mut().overlay = HWND::default();
+        }
+        return;
+    }
+    let size = (64.0 * scale) as i32;
+    let (x, y) = (cx - size / 2, cy - size / 3);
+    if overlay.is_invalid() {
+        let look = {
+            let a = c.app.borrow();
+            Look { body: a.prefs.body.clone(), eye: mascot::eye_colour(&a.prefs.eye), outfit: current_outfit(&a.prefs), mood: "surprised", ..Default::default() }
+        };
+        let (px, w, h) = mascot::render_mascot(size as f32, &look);
+        let hwnd = win::overlay_show(HWND::default(), &px, w as i32, h as i32, x, y);
+        c.app.borrow_mut().overlay = hwnd;
+    } else {
+        win::overlay_move(overlay, x, y);
+    }
+}
+
 // ---------------------------------------------------------------- greeting
 
 /// A different line each time, suited to the time of day; never the same one twice in a row.
@@ -2385,6 +2524,11 @@ fn main() {
             toast_until: 0.0,
             camera: None,
             last_greet: usize::MAX,
+            confetti_at: None,
+            overlay: HWND::default(),
+            audio_level: 0.0,
+            trimmed_at: -115_000.0, // first trim ~5 s after start
+            interval: 33,
             last_look: (9.0, 9.0, "-", 0.0),
             region: vec![],
             fast: true,
@@ -2392,6 +2536,7 @@ fn main() {
         }),
         frame_timer: slint::Timer::default(),
         note_timer: slint::Timer::default(),
+        bars_timer: slint::Timer::default(),
     });
     CTX.with(|x| *x.borrow_mut() = Some(c.clone()));
 
@@ -2459,8 +2604,6 @@ fn main() {
         let c = ctx();
         tick(&c);
     });
-    let bars = slint::Timer::default();
-    bars.start(slint::TimerMode::Repeated, Duration::from_millis(160), || bars_tick(&ctx()));
     let keep_top = slint::Timer::default();
     keep_top.start(slint::TimerMode::Repeated, Duration::from_secs(5), || {
         let c = ctx();
@@ -2502,6 +2645,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::greeting;
+
+    #[test]
+    fn confetti_falls_out_of_sight() {
+        let start = super::confetti_pieces(0.0);
+        assert_eq!(start.len(), 48);
+        assert!(start.iter().all(|p| p.1 == 34.0));
+        // after the burst every piece is lower than where it started
+        assert!(super::confetti_pieces(2.6).iter().all(|p| p.1 > 34.0));
+    }
 
     #[test]
     fn greetings_vary_and_fit_the_time() {

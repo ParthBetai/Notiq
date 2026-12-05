@@ -928,9 +928,9 @@ pub fn start(on_change: impl Fn(MonitorState) + Send + Sync + 'static) -> Monito
                 Err(RecvTimeoutError::Timeout) => false,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
-            let state = pump.snapshot(dirty);
-            if dirty || state.providers.iter().any(|p| p.state == "running") {
-                on_change(state);
+            // idle: no snapshot at all (it would re-check the installed hooks); running: once a second for the clock
+            if dirty || pump.lock().sessions.values().any(|s| s.state == "running") {
+                on_change(pump.snapshot(dirty));
             }
         });
     }

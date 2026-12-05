@@ -43,6 +43,9 @@ pub struct Prefs {
     pub msg_instagram: bool,
     pub msg_email: bool,
     pub msg_chat: bool,
+    /// Home screen: the quick apps in order (at most 5) and the weather/calendar/battery line.
+    pub home_apps: Vec<String>,
+    pub home_info: bool,
 }
 
 impl Default for Prefs {
@@ -85,6 +88,8 @@ impl Default for Prefs {
             msg_instagram: true,
             msg_email: true,
             msg_chat: false,
+            home_apps: ["focus", "tray", "clips", "note", "chat"].map(String::from).to_vec(),
+            home_info: true,
         }
     }
 }

@@ -342,3 +342,66 @@ pub fn toasts_enabled() -> bool {
     };
     r.is_err() || v != 0
 }
+
+/// Give unused memory back to Windows (pages come back on demand). Called when the island is idle.
+pub fn trim_memory() {
+    unsafe {
+        let _ = windows::Win32::System::ProcessStatus::EmptyWorkingSet(windows::Win32::System::Threading::GetCurrentProcess());
+    }
+}
+
+unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+/// A click-through, always-on-top picture at (x, y): Nova following the cursor while you carry it.
+/// `rgba` is premultiplied. Creates the window on first use; pass the returned handle back next time.
+pub fn overlay_show(hwnd: HWND, rgba: &[u8], w: i32, h: i32, x: i32, y: i32) -> HWND {
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe {
+        let hwnd = if hwnd.is_invalid() {
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            let wc = WNDCLASSW { lpfnWndProc: Some(overlay_proc), hInstance: hinst.into(), lpszClassName: w!("NotiqOverlay"), ..Default::default() };
+            RegisterClassW(&wc); // fails harmlessly once registered
+            let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            CreateWindowExW(ex, w!("NotiqOverlay"), w!(""), WS_POPUP, x, y, w, h, None, None, Some(hinst.into()), None).unwrap_or_default()
+        } else {
+            hwnd
+        };
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        if let Ok(bmp) = CreateDIBSection(Some(mem), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+            for (d, s) in dst.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+                d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
+            }
+            let old = SelectObject(mem, bmp.into());
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let (pos, size, src) = (POINT { x, y }, SIZE { cx: w, cy: h }, POINT::default());
+            let _ = UpdateLayeredWindow(hwnd, Some(screen), Some(&pos), Some(&size), Some(mem), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
+            SelectObject(mem, old);
+            let _ = DeleteObject(bmp.into());
+        }
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        hwnd
+    }
+}
+
+pub fn overlay_move(hwnd: HWND, x: i32, y: i32) {
+    unsafe {
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+pub fn overlay_close(hwnd: HWND) {
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+}

@@ -542,6 +542,53 @@ pub fn render_icon(size: u32, eye: Rgb) -> (Vec<u8>, u32, u32) {
     (data, size, size)
 }
 
+/// A Windows .ico with Nova's icon at the usual sizes (32-bit BMP entries), for the exe resource.
+/// 256 px is left out: as a BMP it alone would add 256 KB to the exe; Windows scales the 128 px one.
+#[cfg(test)]
+pub fn ico_bytes() -> Vec<u8> {
+    let sizes = [16u32, 24, 32, 48, 64, 128];
+    let images: Vec<Vec<u8>> = sizes
+        .iter()
+        .map(|&n| {
+            let (px, w, h) = render_icon(n, eye_colour("cyan"));
+            let mut b = Vec::new();
+            for v in [40u32, w, h * 2] {
+                b.extend(v.to_le_bytes()); // BITMAPINFOHEADER: size, width, height (x2: colour + mask)
+            }
+            b.extend(1u16.to_le_bytes());
+            b.extend(32u16.to_le_bytes());
+            b.extend([0u8; 24]);
+            for row in px.chunks_exact(w as usize * 4).rev() {
+                for p in row.chunks_exact(4) {
+                    // premultiplied RGBA -> straight BGRA
+                    let a = p[3] as u32;
+                    let un = |c: u8| if a == 0 { 0 } else { ((c as u32 * 255 + a / 2) / a).min(255) as u8 };
+                    b.extend([un(p[2]), un(p[1]), un(p[0]), p[3]]);
+                }
+            }
+            b.extend(vec![0u8; (w.div_ceil(32) * 4 * h) as usize]); // AND mask (unused with alpha)
+            b
+        })
+        .collect();
+    let mut out = Vec::new();
+    out.extend([0u8, 0, 1, 0]);
+    out.extend((sizes.len() as u16).to_le_bytes());
+    let mut offset = 6 + 16 * sizes.len() as u32;
+    for (n, img) in sizes.iter().zip(&images) {
+        let d = if *n >= 256 { 0 } else { *n as u8 };
+        out.extend([d, d, 0, 0]);
+        out.extend(1u16.to_le_bytes());
+        out.extend(32u16.to_le_bytes());
+        out.extend((img.len() as u32).to_le_bytes());
+        out.extend(offset.to_le_bytes());
+        offset += img.len() as u32;
+    }
+    for img in images {
+        out.extend(img);
+    }
+    out
+}
+
 pub fn to_image((data, w, h): (Vec<u8>, u32, u32)) -> slint::Image {
     let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&data, w, h);
     slint::Image::from_rgba8_premultiplied(buf)
@@ -565,6 +612,8 @@ pub struct Engine {
     pub pop_at: Option<f32>,
     pub squash_at: Option<f32>,
     pub dance_move: Option<u32>,
+    /// How hard Nova dances: follows the real audio level (1.0 = normal).
+    pub dance_energy: f32,
     pub last_activity: f32,
     pub look_x: f32,
     pub look_y: f32,
@@ -588,6 +637,7 @@ impl Default for Engine {
             pop_at: None,
             squash_at: None,
             dance_move: None,
+            dance_energy: 1.0,
             last_activity: 0.0,
             look_x: 0.0,
             look_y: 0.0,
@@ -707,6 +757,7 @@ impl Engine {
         if mood.is_empty() {
             if let Some(m) = self.dance_move {
                 let t = now;
+                let (dy0, tilt0) = (fx.dy, fx.tilt);
                 match m {
                     0 => {
                         fx.dy -= (t / 250.0).sin().abs() * 3.0;
@@ -725,6 +776,8 @@ impl Engine {
                         fx.dy -= 2.0 * (t / 240.0).sin().abs();
                     }
                 }
+                fx.dy = dy0 + (fx.dy - dy0) * self.dance_energy;
+                fx.tilt = tilt0 + (fx.tilt - tilt0) * self.dance_energy;
             } else if sleeping {
                 mood = "sleep";
                 fx.dy += 1.5 * (now / 900.0).sin();
@@ -824,6 +877,8 @@ mod tests {
     #[test]
     fn dance_hash_is_stable() {
         assert_eq!(dance_move("abc"), dance_move("abc"));
+        let ico = ico_bytes();
+        assert_eq!((&ico[..4], ico[4]), (&[0u8, 0, 1, 0][..], 6));
         assert!(dance_move("x") < 4);
     }
     #[test]
@@ -842,5 +897,12 @@ mod tests {
         e.poke(300.0);
         e.poke(400.0);
         assert!(matches!(e.poke(500.0), PokeResult::Dizzy));
+    }
+
+    /// Regenerates assets/notiq.ico (embedded into notiq.exe by build.rs): `cargo test write_icon -- --ignored`.
+    #[test]
+    #[ignore]
+    fn write_icon() {
+        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/notiq.ico"), ico_bytes()).unwrap();
     }
 }

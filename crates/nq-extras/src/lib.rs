@@ -341,22 +341,32 @@ pub fn tick_line(line: &str) -> String {
 // ======================= volume =======================
 
 mod audio {
-    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-    use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
+    use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
 
-    pub fn endpoint() -> Option<IAudioEndpointVolume> {
+    /// The default output device (COM is set up for the calling thread on first use).
+    pub fn device() -> Option<IMMDevice> {
         thread_local!(static INIT: () = unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); });
         INIT.with(|_| ());
         unsafe {
             let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-            e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()
+            e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()
         }
+    }
+    pub fn endpoint() -> Option<IAudioEndpointVolume> {
+        unsafe { device()?.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok() }
+    }
+    pub fn meter() -> Option<IAudioMeterInformation> {
+        unsafe { device()?.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None).ok() }
     }
 }
 
 pub fn volume_get() -> Option<(u32, bool)> {
-    let ep = audio::endpoint()?;
+    read_volume(&audio::endpoint()?)
+}
+
+fn read_volume(ep: &windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume) -> Option<(u32, bool)> {
     unsafe {
         let v = ep.GetMasterVolumeLevelScalar().ok()?;
         let m = ep.GetMute().ok()?.as_bool();
@@ -376,20 +386,39 @@ pub fn volume_set(level: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Polls every 150 ms; calls `on_change` for every change (and once for the initial value).
+/// Polls every 200 ms; calls `on_change` for every change (and once for the initial value).
+/// The device is looked up again every 5 s (or after an error), so a switched output is followed.
 pub fn watch_volume(on_change: impl Fn(u32, bool) + Send + 'static) {
     std::thread::spawn(move || {
-        let mut last = None;
+        let (mut last, mut ep, mut at) = (None, None, std::time::Instant::now());
         loop {
-            if let Some(cur) = volume_get() {
-                if last != Some(cur) {
+            if ep.is_none() || at.elapsed() > std::time::Duration::from_secs(5) {
+                ep = audio::endpoint();
+                at = std::time::Instant::now();
+            }
+            match ep.as_ref().and_then(read_volume) {
+                Some(cur) if last != Some(cur) => {
                     last = Some(cur);
                     on_change(cur.0, cur.1);
                 }
+                Some(_) => {}
+                None => ep = None,
             }
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            std::thread::sleep(std::time::Duration::from_millis(200));
         }
     });
+}
+
+/// The current output level, 0..1 (what is playing right now). The meter is kept per thread, refreshed every 5 s.
+pub fn audio_peak() -> f32 {
+    use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+    thread_local!(static METER: std::cell::RefCell<Option<(IAudioMeterInformation, std::time::Instant)>> = const { std::cell::RefCell::new(None) });
+    METER.with_borrow_mut(|m| {
+        if m.as_ref().is_none_or(|(_, at)| at.elapsed() > std::time::Duration::from_secs(5)) {
+            *m = audio::meter().map(|x| (x, std::time::Instant::now()));
+        }
+        m.as_ref().and_then(|(x, _)| unsafe { x.GetPeakValue().ok() }).unwrap_or(0.0)
+    })
 }
 
 /// Volume HUD text: `🔊 ▮▮▮▮▮▮▯▯▯▯ 62%` or `🔇 Sound off`.

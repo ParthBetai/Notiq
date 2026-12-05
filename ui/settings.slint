@@ -66,6 +66,9 @@ export global Cfg {
     in property <bool> msg-email;
     in property <bool> msg-chat;
     in property <string> msg-status;
+    // Home screen
+    in property <[ChipV]> home-apps;
+    in property <bool> home-info: true;
     // Music
     in property <bool> spotify-connected;
     in property <string> spotify-status;
@@ -403,6 +406,23 @@ export component SettingsWindow inherits Window {
                         Toggle { title: "Confetti"; help: "For long tasks and finished focus blocks"; key: "confetti"; value: Cfg.confetti; }
                     }
                     Group {
+                        title: "Home screen";
+                        Row {
+                            title: "Quick apps";
+                            help: "Pick up to 5 for the bottom row of the home screen";
+                        }
+                        Rectangle {
+                            height: 40px;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                padding-bottom: 10px;
+                                Chips { items: Cfg.home-apps; key: "homeApp"; }
+                            }
+                        }
+                        Toggle { title: "Info line"; help: "Weather, next calendar event and battery"; key: "homeInfo"; value: Cfg.home-info; }
+                    }
+                    Group {
                         title: "Greeting";
                         Toggle { title: "Welcome back"; help: "Nova greets you when you unlock your PC, with a different line each time"; key: "greet"; value: Cfg.greet; }
                         Row {
@@ -472,7 +492,7 @@ export component SettingsWindow inherits Window {
                             title: "Calendar";
                             help: Cfg.calendar-status;
                             cu := Field {
-                                width: 200px;
+                                width: 170px;
                                 text: Cfg.calendar-url;
                                 placeholder: "https://… .ics";
                                 accepted(t) => { Cfg.set-str("calendarUrl", t); }
