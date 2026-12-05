@@ -20,6 +20,7 @@ fn temp_hub() -> (Arc<Hub>, Monitor, Temp) {
     let cfg = Config {
         settings_file: dir.join("claude").join("settings.json"),
         codex_home: dir.join("codex"),
+        gemini_home: dir.join("gemini"),
         data_dir: dir.clone(),
         exe: r"C:\Apps\Notiq\Notiq.exe".into(),
     };
@@ -115,10 +116,10 @@ fn hook_events_drive_the_traffic_light() {
     assert_eq!(finished(), ["question"]);
     assert_eq!(hub.lock().notices[0].title, "Claude Code wants permission");
     send("PostToolUse", json!({}));
-    send("Stop", json!({"last_assistant_message": "Klaar. Wil je dat ik ook de tests draai?"}));
+    send("Stop", json!({"last_assistant_message": "Done. Shall I run the tests too?"}));
     assert_eq!(finished().last().unwrap(), "question");
     send("UserPromptSubmit", json!({"prompt": "  Fix   the\nbug "}));
-    send("Stop", json!({"last_assistant_message": "Alles is gefixt."}));
+    send("Stop", json!({"last_assistant_message": "Everything is fixed."}));
     assert_eq!(finished().last().unwrap(), "done");
     send("UserPromptSubmit", json!({}));
     send("StopFailure", json!({"error_type": "rate_limit"}));
@@ -224,7 +225,7 @@ fn seen_quiets_done_error_and_questions_but_not_work_or_open_permissions() {
     let (hub, m, _t) = temp_hub();
     hub.install(Agent::Claude).unwrap();
     hub.start_server(0).unwrap();
-    ev(&hub, "g", "Stop", json!({"last_assistant_message": "Klaar."}));
+    ev(&hub, "g", "Stop", json!({"last_assistant_message": "Done."}));
     ev(&hub, "r", "StopFailure", json!({"error_type": "overloaded"}));
     let v = view(&hub);
     assert_eq!((v.state.as_str(), v.detail.as_str()), ("error", "Error: Claude is overloaded"));
@@ -372,6 +373,78 @@ fn codex_hooks_install_detect_and_never_hold() {
     hub.uninstall(Agent::Codex).unwrap();
     assert_eq!(read_json(&file), json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo mine"}]}]}}));
     assert!(hub.lock().sessions.values().all(|s| s.agent == Agent::Claude));
+}
+
+#[test]
+fn antigravity_hooks_install_translate_and_never_hold() {
+    let (hub, _m, _t) = temp_hub();
+    let file = hub.cfg.gemini_home.join("config").join("hooks.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mine = json!({"mine": {"enabled": true, "Stop": [{"type": "command", "command": "echo mine"}]}});
+    std::fs::write(&file, mine.to_string()).unwrap();
+    assert!(!hub.is_installed(Agent::Antigravity));
+    hub.install(Agent::Antigravity).unwrap();
+    hub.install(Agent::Antigravity).unwrap();
+    let c = read_json(&file);
+    assert_eq!(c["mine"], mine["mine"]);
+    assert_eq!(c["notiq"]["PreToolUse"][0]["matcher"], "*");
+    assert_eq!(c["notiq"]["Stop"][0]["command"], hub.antigravity_command().as_str());
+    assert!(!std::fs::read(&file).unwrap().starts_with(&[0xef, 0xbb, 0xbf])); // no BOM
+    assert!(hub.is_installed(Agent::Antigravity));
+
+    let tool = json!({"hookEventName": "PreToolUse", "conversationId": "a1", "workspacePaths": ["C:/code/shop"],
+        "toolCall": {"id": "t", "name": "write_to_file", "args": {"TargetFile": "C:/code/shop/app.rs", "CodeContent": "x"}}});
+    let e = server::antigravity_event(&tool).unwrap();
+    assert_eq!((e["session_id"].as_str(), e["cwd"].as_str(), e["tool_input"]["file_path"].as_str()), (Some("a1"), Some("C:/code/shop"), Some("C:/code/shop/app.rs")));
+    let stop = server::antigravity_event(&json!({"hookEventName": "Stop", "conversationId": "a1", "terminationReason": "ERROR", "error": "boom"})).unwrap();
+    assert_eq!(stop["hook_event_name"], "StopFailure");
+    assert!(server::antigravity_event(&json!({"hookEventName": "Stop"})).is_none());
+
+    let port = hub.start_server(0).unwrap();
+    let send = |v: Value| post(port, "/notiq-hook?agent=antigravity", &hub.token, &server::antigravity_event(&v).unwrap());
+    send(json!({"hookEventName": "PreInvocation", "conversationId": "a1", "lastUserInput": "Add a cart"}));
+    assert_eq!(send(tool.clone()), (200, String::new()));
+    send(json!({"hookEventName": "PreInvocation", "conversationId": "a1", "lastUserInput": "Add a cart"})); // next model call, same turn
+    {
+        let g = hub.lock();
+        let s = &g.sessions["a1"];
+        assert_eq!((s.agent, s.state, s.project.as_str(), s.prompt.as_str()), (Agent::Antigravity, "running", "shop", "Add a cart"));
+        assert_eq!((s.steps.len(), s.detail.as_str()), (1, "Editing app.rs"));
+    }
+    send(json!({"hookEventName": "Stop", "conversationId": "a1", "terminationReason": "NO_TOOL_CALL"}));
+    assert_eq!(hub.lock().notices.last().unwrap().title, "Antigravity is done");
+    hub.uninstall(Agent::Antigravity).unwrap();
+    assert_eq!(read_json(&file), mine);
+    assert!(hub.lock().sessions.is_empty());
+}
+
+#[test]
+fn editor_extension_state_jobs_and_results() {
+    let (hub, _m, _t) = temp_hub();
+    let port = hub.start_server(0).unwrap();
+    let tok = hub.token.clone();
+    assert_eq!(post(port, "/notiq-editor/state", "wrong", &json!({})).0, 403);
+    assert_eq!(post(port, "/notiq-editor/state", &tok, &json!({"app": "vscode", "file": "C:/a.rs", "line": 3})), (200, "{}".into()));
+    assert_eq!(hub.lock().editor.as_ref().unwrap()["line"], 3);
+    // a GET long-poll picks up the queued job; the result wakes the waiting edit
+    let poller = {
+        let tok = tok.clone();
+        std::thread::spawn(move || server::test_client::get(port, "/notiq-editor/jobs?wait=5", &tok))
+    };
+    let job = {
+        let mut g = hub.lock();
+        let id = format!("e{}", g.next_id());
+        g.editor_jobs.push(json!({"id": id, "kind": "edit", "file": "C:/a.rs", "find": "a", "replace": "b", "why": "typo"}));
+        hub.editor_cv.notify_all();
+        id
+    };
+    let (code, body) = poller.join().unwrap();
+    let jobs: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((code, jobs["jobs"][0]["id"].as_str()), (200, Some(job.as_str())));
+    assert_eq!(server::test_client::get(port, "/notiq-editor/jobs?wait=0", &tok), (200, r#"{"jobs":[]}"#.into()));
+    post(port, "/notiq-editor/result", &tok, &json!({"id": job, "ok": false, "error": "The text to change wasn't found exactly once."}));
+    assert_eq!(hub.lock().editor_results[&job], Err("The text to change wasn't found exactly once.".into()));
+    assert_eq!(server::test_client::get(port, "/notiq-hook", &tok).0, 403); // GET only for the long-poll
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! ~/.claude/settings.json and ~/.codex/hooks.json: install, uninstall, detect, model.
+//! ~/.claude/settings.json, ~/.codex/hooks.json and ~/.gemini/config/hooks.json (Antigravity): install, uninstall, detect, model.
 //! Our entries are recognised by URL/command substrings, so old v4 installs (node + .cjs scripts) are found and replaced.
 use crate::text::{js_string, truthy};
 use crate::{Agent, Hub, Inner, PORT};
@@ -11,9 +11,16 @@ pub(crate) const VERSION: u32 = 5;
 pub(crate) const EVENTS: [&str; 9] =
     ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd"];
 pub(crate) const CODEX_EVENTS: [&str; 7] = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop", "SessionEnd"];
+/// What `notiq-antigravity` posts (already translated to Claude's names)...
+pub(crate) const ANTIGRAVITY_EVENTS: [&str; 6] = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "StopFailure"];
+/// ...and the Antigravity hooks it listens to.
+const ANTIGRAVITY_HOOKS: [&str; 5] = ["SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop"];
+/// Antigravity's hooks.json holds named hook sets; ours is this one key, so nothing else is ever touched.
+const ANTIGRAVITY_KEY: &str = "notiq";
 const MODELS: [&str; 5] = ["default", "opus", "sonnet", "haiku", "opusplan"];
 const CLAUDE: &str = "~/.claude/settings.json";
 const CODEX: &str = "~/.codex/hooks.json";
+const ANTIGRAVITY: &str = "~/.gemini/config/hooks.json";
 
 type Obj = Map<String, Value>;
 
@@ -125,11 +132,32 @@ impl Hub {
     fn codex_file(&self) -> PathBuf {
         self.cfg.codex_home.join("hooks.json")
     }
+    pub(crate) fn antigravity_command(&self) -> String {
+        format!("\"{}\" notiq-antigravity {}", self.cfg.exe, self.token)
+    }
+    fn antigravity_file(&self) -> PathBuf {
+        self.cfg.gemini_home.join("config").join("hooks.json")
+    }
+    fn antigravity_entry(&self) -> Value {
+        let h = json!({"type": "command", "command": self.antigravity_command(), "timeout": 10});
+        let mut set = Obj::new();
+        set.insert("enabled".into(), true.into());
+        for e in ANTIGRAVITY_HOOKS {
+            // tool events take matcher groups, the others a plain handler list
+            let v = if e.ends_with("ToolUse") { json!([{"matcher": "*", "hooks": [h.clone()]}]) } else { json!([h.clone()]) };
+            set.insert(e.into(), v);
+        }
+        Value::Object(set)
+    }
+    fn antigravity_installed(&self) -> bool {
+        read(&self.antigravity_file(), ANTIGRAVITY).is_ok_and(|c| c.get(ANTIGRAVITY_KEY) == Some(&self.antigravity_entry()))
+    }
 
     pub(crate) fn is_installed(&self, agent: Agent) -> bool {
         match agent {
             Agent::Claude => self.claude_installed(),
             Agent::Codex => self.codex_installed(),
+            Agent::Antigravity => self.antigravity_installed(),
         }
     }
 
@@ -184,6 +212,11 @@ impl Hub {
                 })?;
                 write(&self.codex_file(), &c, CODEX)?;
             }
+            Agent::Antigravity => {
+                let mut c = read(&self.antigravity_file(), ANTIGRAVITY)?;
+                c.insert(ANTIGRAVITY_KEY.into(), self.antigravity_entry());
+                write(&self.antigravity_file(), &c, ANTIGRAVITY)?;
+            }
         }
         self.lock().checked = None;
         self.changed();
@@ -220,6 +253,15 @@ impl Hub {
                 g.sessions.retain(|_, s| s.agent != Agent::Codex);
                 g
             }
+            Agent::Antigravity => {
+                let mut c = read(&self.antigravity_file(), ANTIGRAVITY)?;
+                if c.shift_remove(ANTIGRAVITY_KEY).is_some() {
+                    write(&self.antigravity_file(), &c, ANTIGRAVITY)?;
+                }
+                let mut g = self.lock();
+                g.sessions.retain(|_, s| s.agent != Agent::Antigravity);
+                g
+            }
         };
         g.checked = None;
         drop(g);
@@ -234,6 +276,9 @@ impl Hub {
         }
         if read(&self.codex_file(), CODEX).is_ok_and(|c| !ours_in(&c, &CODEX_EVENTS, is_our_codex).is_empty()) && !self.codex_installed() {
             let _ = self.install(Agent::Codex);
+        }
+        if read(&self.antigravity_file(), ANTIGRAVITY).is_ok_and(|c| c.contains_key(ANTIGRAVITY_KEY)) && !self.antigravity_installed() {
+            let _ = self.install(Agent::Antigravity);
         }
     }
 

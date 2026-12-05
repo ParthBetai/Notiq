@@ -1,0 +1,8 @@
+[package]
+name = "nq-camera"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies.windows]
+workspace = true
+features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com"]

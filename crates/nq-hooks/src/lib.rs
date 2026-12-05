@@ -1,9 +1,9 @@
-//! Claude Code and Codex hooks → Notiq traffic light. Port of claude-code-hooks.cjs plus the hook parts of
-//! ai-monitor-main.cjs. Claude Code posts each hook event to a tiny HTTP server on 127.0.0.1:47823; Codex runs
-//! curl.exe, which posts the same events tagged `agent=codex`. No window reading needed.
+//! Claude Code, Codex and Antigravity hooks → Notiq traffic light. Claude Code posts each hook event to a tiny HTTP
+//! server on 127.0.0.1:47823; Codex runs curl.exe, which posts the same events tagged `agent=codex`; Antigravity runs
+//! this exe (`notiq-antigravity`), which translates its events and posts them tagged `agent=antigravity`.
+//! The same server talks to the Notiq editor extension (VS Code / Antigravity): see [`editor_state`] and [`editor_edit`].
 //!
-//! Call [`run_subcommand`] first thing in `main` (Claude Code runs this exe as its reply/status-line hook),
-//! then [`start`] once.
+//! Call [`run_subcommand`] first thing in `main` (the agents run this exe as a hook), then [`start`] once.
 
 mod server;
 mod settings;
@@ -13,12 +13,12 @@ mod win;
 pub use server::run_subcommand;
 
 use serde_json::{json, Value};
-use settings::{CODEX_EVENTS, EVENTS};
+use settings::{ANTIGRAVITY_EVENTS, CODEX_EVENTS, EVENTS};
 use std::collections::{BTreeMap, HashMap};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use text::*;
 
@@ -32,31 +32,46 @@ pub enum Agent {
     #[default]
     Claude,
     Codex,
+    Antigravity,
 }
 
 impl Agent {
-    fn key(self) -> &'static str {
+    pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::Antigravity];
+    /// Short stable key ("claude", "codex", "antigravity"), as in [`Provider::agent`].
+    pub fn key(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
+            Agent::Antigravity => "antigravity",
         }
+    }
+    pub fn from_key(key: &str) -> Option<Agent> {
+        Agent::ALL.into_iter().find(|a| a.key() == key)
     }
     fn id(self) -> &'static str {
         match self {
             Agent::Claude => "claudecode",
-            Agent::Codex => "codex",
+            a => a.key(),
         }
     }
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Agent::Claude => "Claude Code",
             Agent::Codex => "Codex",
+            Agent::Antigravity => "Antigravity",
         }
     }
     fn short(self) -> &'static str {
         match self {
             Agent::Claude => "Claude",
-            Agent::Codex => "Codex",
+            a => a.name(),
+        }
+    }
+    fn events(self) -> &'static [&'static str] {
+        match self {
+            Agent::Claude => &EVENTS,
+            Agent::Codex => &CODEX_EVENTS,
+            Agent::Antigravity => &ANTIGRAVITY_EVENTS,
         }
     }
 }
@@ -315,11 +330,17 @@ pub(crate) struct Inner {
     server_error: String,
     /// installed-state cache (files are read at most every 5 s)
     checked: Option<Instant>,
-    claude_ok: bool,
-    codex_ok: bool,
+    /// per [`Agent::ALL`]
+    installed: [bool; 3],
     model: Option<(Instant, String)>,
     notices: Vec<Notice>,
     next_id: u64,
+    /// What the editor extension last reported, and when it was last heard from.
+    editor: Option<Value>,
+    editor_seen: Option<Instant>,
+    /// Edits waiting for the extension, and its answers (job id → result).
+    editor_jobs: Vec<Value>,
+    editor_results: HashMap<String, Result<(), String>>,
 }
 
 impl Inner {
@@ -353,6 +374,8 @@ impl Inner {
 pub(crate) struct Config {
     settings_file: PathBuf,
     codex_home: PathBuf,
+    /// ~/.gemini (Antigravity keeps its hooks in config/hooks.json there)
+    gemini_home: PathBuf,
     data_dir: PathBuf,
     /// The exe Claude Code runs for `notiq-reply` / `notiq-statusline`.
     exe: String,
@@ -364,6 +387,7 @@ impl Config {
         Config {
             settings_file: home.join(".claude").join("settings.json"),
             codex_home: std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".codex")),
+            gemini_home: home.join(".gemini"),
             data_dir: nq_common::data_dir(),
             exe: std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
         }
@@ -376,13 +400,20 @@ pub(crate) struct Hub {
     inner: Mutex<Inner>,
     /// "something changed" → the pump thread (set by `start`).
     tx: OnceLock<Sender<()>>,
+    /// Wakes the editor long-poll (new job) and `editor_edit` (new result).
+    editor_cv: Condvar,
 }
 
+/// `hook-token` (older versions: `claude-code-hook-token`, kept so installed hooks stay valid). The editor extension reads it too.
 fn load_token(dir: &Path) -> String {
-    let file = dir.join("claude-code-hook-token");
-    if let Ok(t) = std::fs::read_to_string(&file) {
+    let file = dir.join("hook-token");
+    for f in [file.clone(), dir.join("claude-code-hook-token")] {
+        let Ok(t) = std::fs::read_to_string(&f) else { continue };
         let t = t.trim();
         if t.len() == 48 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            if f != file {
+                let _ = nq_common::write_atomic(&file, t.as_bytes());
+            }
             return t.to_string();
         }
     }
@@ -457,7 +488,7 @@ impl Hub {
     fn new(cfg: Config) -> Hub {
         let token = load_token(&cfg.data_dir);
         let history = nq_common::load_json(&cfg.data_dir.join("notiq-history.json")).unwrap_or_default();
-        Hub { cfg, token, inner: Mutex::new(Inner { history, ..Default::default() }), tx: OnceLock::new() }
+        Hub { cfg, token, inner: Mutex::new(Inner { history, ..Default::default() }), tx: OnceLock::new(), editor_cv: Condvar::new() }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -475,11 +506,11 @@ impl Hub {
     fn apply(&self, e: &Value, agent: Agent, res: Option<Option<TcpStream>>) -> Option<u64> {
         let id = e["session_id"].as_str().unwrap_or("");
         let name = e["hook_event_name"].as_str().unwrap_or("");
-        let known = if agent == Agent::Codex { CODEX_EVENTS.contains(&name) } else { EVENTS.contains(&name) };
+        let known = agent.events().contains(&name);
         if id.is_empty() || !known {
             return None;
         }
-        let res = if agent == Agent::Codex { None } else { res }; // Codex never waits: you answer in Codex itself
+        let res = if agent == Agent::Claude { res } else { None }; // only Claude waits: you answer the others in their own app
         let short = agent.short();
         let tool = e["tool_name"].as_str().unwrap_or("");
         let input = &e["tool_input"];
@@ -518,7 +549,8 @@ impl Hub {
                 s.state = "ready";
                 s.say(DetailKind::Ready, "Ready for your question");
             }
-            "UserPromptSubmit" => {
+            // Antigravity reports every model call in a turn (PreInvocation); only the first one starts the turn.
+            "UserPromptSubmit" if !(agent == Agent::Antigravity && s.state == "running") => {
                 s.started_at = Some(now);
                 s.ended_at = None;
                 s.state = "running";
@@ -540,7 +572,7 @@ impl Hub {
                 s.start(now);
                 if tool != "AskUserQuestion" && tool != "ExitPlanMode" {
                     let step_kind = if kind.is_empty() { "other" } else { kind };
-                    s.steps.push(Step { tool: tool.into(), kind: step_kind.into(), label: tool_label(tool, &file, "Claude"), what: cut(&what, 120), state: "running".into() });
+                    s.steps.push(Step { tool: tool.into(), kind: step_kind.into(), label: tool_label(tool, &file, short), what: cut(&what, 120), state: "running".into() });
                     if s.steps.len() > 12 {
                         s.steps.remove(0);
                     }
@@ -613,8 +645,8 @@ impl Hub {
                     (_, _, Some(p)) => format!("{}:\n{}", p.tool, p.what),
                     _ => String::new(),
                 };
-                if agent == Agent::Codex {
-                    s.say(DetailKind::PermissionInCodex, "Needs permission: answer in Codex");
+                if agent != Agent::Claude {
+                    s.say(DetailKind::PermissionInCodex, format!("Needs permission: answer in {short}"));
                     s.permission = None;
                     s.ask = None;
                     s.plan = None;
@@ -775,13 +807,11 @@ impl Hub {
     /// One entry for the island: the session that needs you most first.
     fn view(&self, g: &mut Inner, agent: Agent, now: u64) -> Provider {
         if g.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
-            g.claude_ok = self.is_installed(Agent::Claude);
-            g.codex_ok = self.is_installed(Agent::Codex);
+            g.installed = Agent::ALL.map(|a| self.is_installed(a));
             g.checked = Some(Instant::now());
         }
-        let codex = agent == Agent::Codex;
-        let hooks = if codex { g.codex_ok } else { g.claude_ok };
-        let model = if codex { String::new() } else { self.model(g) };
+        let hooks = g.installed[agent as usize];
+        let model = if agent == Agent::Claude { self.model(g) } else { String::new() };
         let mut list: Vec<&Session> = g.sessions.values().filter(|s| s.agent == agent).collect();
         list.sort_by(|a, b| rank(b.state).cmp(&rank(a.state)).then(b.updated_at.cmp(&a.updated_at)));
         let top = list.first().copied();
@@ -800,7 +830,11 @@ impl Hub {
             agent: agent.key().into(),
             model,
             hooks_installed: hooks,
-            available: !codex || self.cfg.codex_home.exists(),
+            available: match agent {
+                Agent::Claude => true,
+                Agent::Codex => self.cfg.codex_home.exists(),
+                Agent::Antigravity => self.cfg.gemini_home.exists(),
+            },
             model_now: top.map(|t| t.model_name.clone()).unwrap_or_default(),
             error: g.server_error.clone(),
             usage,
@@ -855,7 +889,7 @@ impl Hub {
     fn snapshot(&self, take_notices: bool) -> MonitorState {
         let mut g = self.lock();
         let now = nq_common::now_ms();
-        let providers = vec![self.view(&mut g, Agent::Claude, now), self.view(&mut g, Agent::Codex, now)];
+        let providers = Agent::ALL.iter().map(|a| self.view(&mut g, *a, now)).collect();
         let history = g.history.iter().take(12).map(|h| HistoryItem { prompt: cut(&h.prompt, 300), ..h.clone() }).collect();
         let notices = if take_notices { std::mem::take(&mut g.notices) } else { Vec::new() };
         MonitorState { providers, history, notices }
@@ -914,6 +948,39 @@ pub fn uninstall(agent: Agent) -> Result<(), String> {
 
 pub fn is_installed(agent: Agent) -> bool {
     hub().is_installed(agent)
+}
+
+/// The editor extension counts as connected while it was heard from in the last minute (it long-polls every 25 s).
+fn editor_live(g: &Inner) -> bool {
+    g.editor_seen.is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+}
+
+/// What the Notiq editor extension (VS Code / Antigravity) last reported: app, workspace, file, language, line,
+/// selection and diagnostics. `None` while no editor is connected.
+pub fn editor_state() -> Option<Value> {
+    let h = hub();
+    let g = h.lock();
+    if editor_live(&g) {
+        g.editor.clone()
+    } else {
+        None
+    }
+}
+
+/// Ask the editor to replace `find` (it must occur exactly once) with `replace` in `file`, as one undo step, and
+/// wait up to a minute for the answer. Blocks: call it from a worker thread.
+pub fn editor_edit(file: &str, find: &str, replace: &str, why: &str) -> Result<(), String> {
+    let h = hub();
+    let mut g = h.lock();
+    if !editor_live(&g) {
+        return Err("No editor is connected. Install the Notiq extension in Settings → AI.".into());
+    }
+    let id = format!("e{}", g.next_id());
+    g.editor_jobs.push(json!({"id": id, "kind": "edit", "file": file, "find": find, "replace": replace, "why": why}));
+    h.editor_cv.notify_all();
+    let (mut g, _) = h.editor_cv.wait_timeout_while(g, Duration::from_secs(60), |g| !g.editor_results.contains_key(&id)).unwrap_or_else(|e| e.into_inner());
+    g.editor_jobs.retain(|j| j["id"] != id.as_str());
+    g.editor_results.remove(&id).unwrap_or_else(|| Err("The editor didn't answer in time.".into()))
 }
 
 impl Monitor {

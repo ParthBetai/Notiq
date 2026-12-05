@@ -41,8 +41,12 @@ pub(crate) fn tool_kind(tool: &str) -> &'static str {
         "Grep" | "Glob" => "search",
         "WebSearch" | "WebFetch" => "web",
         "Agent" | "Task" => "agent",
-        _ if any(&["Bash", "PowerShell", "shell", "exec_command", "local_shell", "unified_exec"]) => "run",
-        _ if any(&["apply_patch"]) => "edit",
+        _ if any(&["Bash", "PowerShell", "shell", "exec_command", "local_shell", "unified_exec", "run_command"]) => "run",
+        _ if any(&["apply_patch", "write_to_file", "replace_file_content", "multi_replace_file_content"]) => "edit",
+        // Antigravity
+        _ if any(&["view_file", "view_file_outline", "view_code_item", "list_dir"]) => "read",
+        _ if any(&["grep_search", "find_by_name", "codebase_search"]) => "search",
+        _ if any(&["search_web", "read_url_content"]) => "web",
         _ => "",
     }
 }
@@ -59,8 +63,12 @@ pub(crate) fn tool_label(tool: &str, file: &str, who: &str) -> String {
         "WebSearch" | "WebFetch" => "Searching the web".into(),
         "Agent" | "Task" => "Starting a helper".into(),
         "" => format!("{who} is working"),
-        _ if any(&["shell", "exec_command", "local_shell", "unified_exec"]) => "Running a command".into(), // Codex
+        _ if any(&["shell", "exec_command", "local_shell", "unified_exec", "run_command"]) => "Running a command".into(), // Codex, Antigravity
         _ if any(&["apply_patch"]) => "Editing files".into(),
+        _ if any(&["write_to_file", "replace_file_content", "multi_replace_file_content"]) => format!("Editing {f}"),
+        _ if any(&["view_file", "view_file_outline", "view_code_item"]) => format!("Reading {f}"),
+        _ if any(&["grep_search", "find_by_name", "codebase_search", "list_dir"]) => "Searching the code".into(),
+        _ if any(&["search_web", "read_url_content"]) => "Searching the web".into(),
         _ => format!("Using {tool}"),
     }
 }
@@ -145,9 +153,9 @@ fn asks(l: &str) -> bool {
         || low.strip_prefix('*').unwrap_or(&low).starts_with("voorbeeld")
         || low.starts_with("example")
         || low.strip_prefix("vraag ").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
-    const WORDS: [&str; 22] = [
+    const WORDS: [&str; 23] = [
         "jij", "je", "jouw", "u", "uw", "wil", "wilt", "welke", "wat", "hoe", "kan", "kun", "zou", "kies", "you", "your", "would",
-        "which", "what", "how", "can", "should", // "do you" is covered by "you"
+        "which", "what", "how", "can", "should", "shall", // "do you" is covered by "you"
     ];
     !example && low.split(|c: char| !is_word(c)).any(|w| WORDS.contains(&w))
 }

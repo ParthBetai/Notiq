@@ -1,0 +1,11 @@
+[package]
+name = "nq-notify"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+nq-common.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = ["Win32_Foundation", "Win32_System_LibraryLoader"]

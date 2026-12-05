@@ -1,4 +1,7 @@
-//! Nova buddy backend: window under a point, screenshot, and "ask / fix it" through the Claude Code or Codex CLI.
+//! Nova buddy backend: window under a point, screenshot, and "ask / fix it" through the Claude Code or Codex CLI,
+//! or general questions through the user's own ChatGPT / Claude / Gemini API key.
+pub mod api;
+pub use api::Provider;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -27,6 +30,24 @@ pub struct WinInfo {
 pub enum Ai {
     Claude,
     Codex,
+    Api(Provider),
+}
+
+impl Ai {
+    pub fn id(self) -> &'static str {
+        match self {
+            Ai::Claude => "claudecode",
+            Ai::Codex => "codex",
+            Ai::Api(p) => p.id(),
+        }
+    }
+    pub fn from_id(id: &str) -> Option<Ai> {
+        match id {
+            "claudecode" => Some(Ai::Claude),
+            "codex" => Some(Ai::Codex),
+            _ => Provider::from_id(id).map(Ai::Api),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -392,6 +413,7 @@ pub fn available_ai() -> Vec<Ai> {
     if find_exe("codex").is_some() {
         v.push(Ai::Codex);
     }
+    v.extend(Provider::ALL.into_iter().filter(|p| api::has_key(*p)).map(Ai::Api));
     v
 }
 
@@ -399,21 +421,37 @@ fn choice_file() -> PathBuf {
     data_dir().join("nova-chat.json")
 }
 
-/// The saved choice if that CLI exists, else the first available one.
+fn choices() -> serde_json::Value {
+    nq_common::load_json::<serde_json::Value>(&choice_file()).filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// The saved choice if it is usable (CLI installed / key saved), else the first available one.
 pub fn preferred_ai() -> Option<Ai> {
     let avail = available_ai();
-    let chosen = nq_common::load_json::<serde_json::Value>(&choice_file()).and_then(|v| v["agent"].as_str().map(String::from));
-    let want = match chosen.as_deref() {
-        Some("codex") => Ai::Codex,
-        Some("claudecode") => Ai::Claude,
-        _ => return avail.first().copied(),
-    };
-    if avail.contains(&want) { Some(want) } else { avail.first().copied() }
+    match choices()["agent"].as_str().and_then(Ai::from_id) {
+        Some(want) if avail.contains(&want) => Some(want),
+        _ => avail.first().copied(),
+    }
 }
 
 pub fn set_preferred_ai(ai: Ai) {
-    let agent = if ai == Ai::Codex { "codex" } else { "claudecode" };
-    let _ = nq_common::save_json(&choice_file(), &serde_json::json!({ "agent": agent }));
+    let mut c = choices();
+    c["agent"] = ai.id().into();
+    let _ = nq_common::save_json(&choice_file(), &c);
+}
+
+/// Model used for an API provider (the user can change it in Settings).
+pub fn api_model(p: Provider) -> String {
+    choices()["models"][p.id()].as_str().filter(|m| !m.trim().is_empty()).unwrap_or(p.default_model()).to_string()
+}
+
+pub fn set_api_model(p: Provider, model: &str) {
+    let mut c = choices();
+    if !c["models"].is_object() {
+        c["models"] = serde_json::json!({});
+    }
+    c["models"][p.id()] = model.trim().into();
+    let _ = nq_common::save_json(&choice_file(), &c);
 }
 
 // ---------------------------------------------------------------- running a CLI
@@ -610,10 +648,17 @@ fn ask_codex(prompt: &str, instructions: &str, images: &[PathBuf], cwd: Option<&
 
 fn ask_ai(prompt: &str, instructions: &str, images: &[PathBuf], project: Option<&Path>) -> Result<String, String> {
     CANCEL.store(false, Ordering::SeqCst);
-    match preferred_ai() {
-        None => Err("Connect Claude Code or Codex first, then I can answer.".into()),
+    let ai = match (preferred_ai(), project) {
+        // reading and fixing a project needs an agent that can open files: prefer a CLI
+        (Some(Ai::Api(_)), Some(_)) => available_ai().into_iter().find(|a| !matches!(a, Ai::Api(_))),
+        (ai, _) => ai,
+    };
+    match ai {
+        None if project.is_some() => Err("Fixing code needs Claude Code or Codex installed.".into()),
+        None => Err("Connect an AI first (Settings → AI): an API key, Claude Code or Codex.".into()),
         Some(Ai::Claude) => ask_claude(prompt, instructions, images, project),
         Some(Ai::Codex) => ask_codex(prompt, instructions, images, project),
+        Some(Ai::Api(p)) => api::ask(p, &api_model(p), instructions, prompt, images),
     }
 }
 
@@ -725,7 +770,7 @@ pub fn propose_fix(project_dir: &str, problem: &str, ctx: Option<&Context>) -> R
     let q = if problem.trim().is_empty() { "Fix this in my code.".to_string() } else { trunc(problem.trim(), 2000) };
     let prompt = format!("User's question: {q}\n\nProject: {name} ({}). Program on screen: {app}.", dir.display());
     let pic: Vec<PathBuf> = picture_of(ctx).into_iter().collect();
-    let raw = ask_ai(&prompt, FIX_RULES, &pic, Some(&dir)).map_err(|e| if e.starts_with("Connect") { "Connect Claude Code or Codex first.".to_string() } else { e })?;
+    let raw = ask_ai(&prompt, FIX_RULES, &pic, Some(&dir))?;
     let plan = extract_json(&raw).ok_or(NOT_SURE)?;
     let edits = validate_edits(&dir, plan["changes"].as_array().map(Vec::as_slice).unwrap_or(&[]));
     if edits.is_empty() {

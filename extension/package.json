@@ -1,0 +1,26 @@
+{
+  "name": "notiq-editor",
+  "displayName": "Notiq",
+  "description": "Lets Nova from the Notiq notch see your project and apply fixes you approve.",
+  "version": "1.0.0",
+  "publisher": "notiq",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "notiq.reconnect",
+        "title": "Notiq: Reconnect"
+      }
+    ]
+  }
+}

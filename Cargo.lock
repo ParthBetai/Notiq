@@ -2600,6 +2600,14 @@ dependencies = [
  "nq-common",
  "serde",
  "serde_json",
+ "ureq",
+ "windows",
+]
+
+[[package]]
+name = "nq-camera"
+version = "0.1.0"
+dependencies = [
  "windows",
 ]
 
@@ -2635,6 +2643,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nq-notify"
+version = "0.1.0"
+dependencies = [
+ "nq-common",
+ "windows",
+]
+
+[[package]]
 name = "nq-spotify"
 version = "0.1.0"
 dependencies = [
@@ -2644,6 +2660,15 @@ dependencies = [
  "ureq",
  "windows",
  "zune-jpeg",
+]
+
+[[package]]
+name = "nq-word"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]
