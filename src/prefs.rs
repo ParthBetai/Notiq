@@ -35,6 +35,14 @@ pub struct Prefs {
     pub dj: u32,
     pub focus_done: u32,
     pub limit_warned: String,
+    /// "Welcome back, <name>" after unlocking; empty name = the Windows first name.
+    pub greet: bool,
+    pub user_name: String,
+    /// Message popups per source.
+    pub msg_whatsapp: bool,
+    pub msg_instagram: bool,
+    pub msg_email: bool,
+    pub msg_chat: bool,
 }
 
 impl Default for Prefs {
@@ -71,6 +79,12 @@ impl Default for Prefs {
             dj: 0,
             focus_done: 0,
             limit_warned: String::new(),
+            greet: true,
+            user_name: String::new(),
+            msg_whatsapp: true,
+            msg_instagram: true,
+            msg_email: true,
+            msg_chat: false,
         }
     }
 }
@@ -97,6 +111,7 @@ impl Prefs {
         let keep = self.clone();
         *self = Prefs::default();
         self.name = keep.name;
+        self.user_name = keep.user_name;
         self.eye = keep.eye;
         self.body = keep.body;
         self.done_count = keep.done_count;

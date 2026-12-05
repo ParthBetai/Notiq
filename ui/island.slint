@@ -86,6 +86,15 @@ export global St {
     in property <bool> fix-ready;
     in property <string> nova-name: "Nova";
     in property <bool> buddy-carry;
+    // ---- message popup (compact-kind "toast") ----
+    in property <string> toast-source;             // whatsapp | instagram | email | chat
+    in property <string> toast-app;
+    in property <string> toast-title;
+    in property <string> toast-body;
+    // ---- mirror ----
+    in property <image> mirror;
+    in property <bool> mirror-live;
+    in property <string> mirror-error;
 
     // ---- callbacks to Rust ----
     callback island-clicked();
@@ -216,6 +225,79 @@ component CompactRow inherits Rectangle {
         font-size: 14px;
         font-weight: 600;
         overflow: elide;
+    }
+    if St.compact-kind == "toast": Rectangle {
+        property <color> tc: St.toast-source == "whatsapp" ? #25d366 : St.toast-source == "instagram" ? #e1306c : St.toast-source == "email" ? #0a84ff : #8e8e93;
+        Rectangle {
+            x: root.lx;
+            y: 11px;
+            width: 34px;
+            height: 34px;
+            border-radius: St.toast-source == "instagram" ? 10px : 17px;
+            background: parent.tc;
+            if St.toast-source == "email": Text {
+                text: "@";
+                color: white;
+                font-size: 19px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if St.toast-source == "instagram": Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 6px;
+                border-width: 2px;
+                border-color: white;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    border-width: 2px;
+                    border-color: white;
+                }
+            }
+            if St.toast-source != "email" && St.toast-source != "instagram": Icon {
+                x: 8px;
+                y: 8px;
+                size: 18px;
+                name: "chat";
+                color: white;
+            }
+        }
+        Text {
+            x: root.lx + 46px;
+            y: 9px;
+            width: root.w - 46px - 28px - 70px;
+            height: 20px;
+            text: St.toast-title;
+            color: white;
+            font-size: 13px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        Text {
+            x: root.rx - 70px;
+            y: 9px;
+            width: 70px;
+            height: 20px;
+            horizontal-alignment: right;
+            text: St.toast-app;
+            color: parent.tc;
+            font-size: 11px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            x: root.lx + 46px;
+            y: 29px;
+            width: root.w - 46px - 28px;
+            height: 18px;
+            text: St.toast-body;
+            color: #c7c7cc;
+            font-size: 12px;
+            overflow: elide;
+        }
     }
     if St.compact-kind == "volume": Rectangle {
         Icon {
@@ -1457,6 +1539,42 @@ component ChatPage inherits Rectangle {
     }
 }
 
+// The webcam as a mirror. Frames are shown and dropped; nothing is recorded.
+component MirrorPage inherits Rectangle {
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 4px;
+        width: 352px;
+        height: 198px;
+        border-radius: 16px;
+        clip: true;
+        background: #1c1c1e;
+        if St.mirror-live: Image {
+            width: parent.width;
+            height: parent.height;
+            source: St.mirror;
+            image-fit: cover;
+        }
+        if !St.mirror-live: Text {
+            width: parent.width - 32px;
+            text: St.mirror-error != "" ? St.mirror-error : "Starting the camera…";
+            color: #8e8e93;
+            font-size: 13px;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    Text {
+        y: 208px;
+        height: 16px;
+        text: "Nothing is recorded or saved. The camera turns off when you leave.";
+        color: #636366;
+        font-size: 11px;
+        horizontal-alignment: center;
+    }
+}
+
 component AppsPage inherits Rectangle {
     for app[i] in [
         { id: "spotify", label: "Music", icon: "music", c: Pal.music },
@@ -1466,6 +1584,7 @@ component AppsPage inherits Rectangle {
         { id: "tray", label: "Tray", icon: "tray", c: Pal.tray },
         { id: "clips", label: "Clipboard", icon: "copy", c: Pal.clips },
         { id: "note", label: "Note", icon: "note", c: Pal.note },
+        { id: "mirror", label: "Mirror", icon: "eye", c: #64d2ff },
         { id: "settings", label: "Settings", icon: "gear", c: #8e8e93 },
     ]: Rectangle {
         x: mod(i, 5) * (parent.width / 5);
@@ -1518,11 +1637,11 @@ export component Island inherits Window {
         : St.view == "monitor" ? (St.perm-tool != "" || St.ask.length > 0 || St.plan != "" ? 318px : 270px)
         : St.view == "spotify" ? (St.music-devices-open ? 220px : 184px)
         : St.view == "focus" ? 226px : St.view == "tray" ? 178px : St.view == "clips" ? 262px
-        : St.view == "note" ? 250px : St.view == "chat" ? 300px : St.view == "apps" ? 246px : 300px;
+        : St.view == "note" ? 250px : St.view == "chat" ? 300px : St.view == "apps" ? 246px : St.view == "mirror" ? 290px : 300px;
     out property <length> target-w: St.mode == "expanded" ? 520px
-        : St.mode == "compact" ? (St.compact-kind == "permission" ? 440px : 300px)
+        : St.mode == "compact" ? (St.compact-kind == "permission" ? 440px : St.compact-kind == "toast" ? 400px : 300px)
         : St.mode == "intro" ? 18px + 98px * St.intro : St.mode == "out" ? 18px : 116px;
-    out property <length> target-h: St.mode == "expanded" ? page-h : St.mode == "compact" ? 36px
+    out property <length> target-h: St.mode == "expanded" ? page-h : St.mode == "compact" ? (St.compact-kind == "toast" ? 56px : 36px)
         : St.mode == "intro" ? 4px + 28px * min(1, St.intro * 1.4) : St.mode == "out" ? 0px : 32px;
     out property <length> iw: target-w;
     out property <length> ih: target-h;
@@ -1534,8 +1653,8 @@ export component Island inherits Window {
     property <length> ix: (root.width - dw) / 2;
     property <length> ear: min(10px, dh / 3, dw / 8);
     property <float> big: clamp((iw - 360px) / 148px, 0, 1);
-    property <string> title1: St.view == "monitor" ? (St.ai-tab == "codex" ? "Codex" : "Claude ") : St.view == "spotify" ? "Music " : St.view == "focus" ? "Focus " : St.view == "tray" ? "File " : St.view == "clips" ? "Clip" : St.view == "note" ? "Note" : St.view == "chat" ? St.nova-name + " " : St.view == "apps" ? "All " : "";
-    property <string> title2: St.view == "monitor" ? (St.ai-tab == "codex" ? "" : "Code") : St.view == "spotify" ? "Player" : St.view == "focus" ? "Timer" : St.view == "tray" ? "Tray" : St.view == "clips" ? "board" : St.view == "note" ? "pad" : St.view == "chat" ? "Chat" : St.view == "apps" ? "apps" : "";
+    property <string> title1: St.view == "monitor" ? (St.ai-tab == "claudecode" ? "Claude " : St.ai-name) : St.view == "mirror" ? "Mirror" : St.view == "spotify" ? "Music " : St.view == "focus" ? "Focus " : St.view == "tray" ? "File " : St.view == "clips" ? "Clip" : St.view == "note" ? "Note" : St.view == "chat" ? St.nova-name + " " : St.view == "apps" ? "All " : "";
+    property <string> title2: St.view == "monitor" ? (St.ai-tab == "claudecode" ? "Code" : "") : St.view == "mirror" ? "" : St.view == "spotify" ? "Player" : St.view == "focus" ? "Timer" : St.view == "tray" ? "Tray" : St.view == "clips" ? "board" : St.view == "note" ? "pad" : St.view == "chat" ? "Chat" : St.view == "apps" ? "apps" : "";
     property <color> tint: St.view == "monitor" ? St.ai-color : St.view == "spotify" ? St.music-color : St.view == "focus" ? Pal.focus : St.view == "tray" ? Pal.tray : St.view == "clips" ? Pal.clips : St.view == "note" ? Pal.note : St.view == "chat" ? Pal.nova : #8e8e93;
 
     fs := FocusScope {
@@ -1744,6 +1863,7 @@ export component Island inherits Window {
                 if St.view == "note": NotePage { }
                 if St.view == "chat": ChatPage { }
                 if St.view == "apps": AppsPage { }
+                if St.view == "mirror": MirrorPage { }
             }
             // bottom tabs
             HorizontalLayout {

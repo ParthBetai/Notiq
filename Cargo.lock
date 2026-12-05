@@ -2581,10 +2581,13 @@ name = "notiq"
 version = "2.0.0"
 dependencies = [
  "nq-buddy",
+ "nq-camera",
  "nq-common",
  "nq-extras",
  "nq-hooks",
+ "nq-notify",
  "nq-spotify",
+ "nq-word",
  "serde",
  "serde_json",
  "slint",

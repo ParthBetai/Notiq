@@ -20,6 +20,17 @@ use windows::Win32::Foundation::HWND;
 
 const PANEL_W: f32 = 860.0;
 
+/// The coding agents the island follows: (provider id, agent key, name, colour).
+const AGENTS: [(&str, &str, &str, &str); 3] =
+    [("claudecode", "claude", "Claude Code", "d97757"), ("codex", "codex", "Codex", "3b82f6"), ("antigravity", "antigravity", "Antigravity", "a78bfa")];
+
+fn agent_info(id_or_key: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+    AGENTS.iter().copied().find(|a| a.0 == id_or_key || a.1 == id_or_key).unwrap_or(AGENTS[0])
+}
+
+/// The Notiq editor extension (VS Code / Antigravity), installed from Settings → AI.
+const VSIX: &[u8] = include_bytes!("../assets/notiq-editor.vsix");
+
 // ---------------------------------------------------------------- app state
 
 #[derive(Clone)]
@@ -65,7 +76,12 @@ struct App {
     chat: Vec<nq_buddy::ChatMsg>,
     chat_ctx: Option<ChatCtx>,
     fix: Option<(String, Vec<nq_buddy::Edit>)>,
+    word_fix: Option<Vec<nq_word::WordFix>>,
     carrying: bool,
+    // message popup, mirror, greeting
+    toast_until: f32,
+    camera: Option<nq_camera::Camera>,
+    last_greet: usize,
     // rendering
     last_look: (f32, f32, &'static str, f32),
     region: Vec<(i32, i32, i32, i32, i32)>,
@@ -177,6 +193,7 @@ fn set_mode(c: &Ctx, m: &str, sound: bool) {
         let t = a.t0.elapsed().as_secs_f32() * 1000.0;
         a.engine.wake(t);
     }
+    mirror_sync(c);
     go_fast(c);
 }
 
@@ -198,6 +215,7 @@ fn go(c: &Ctx, view: &str) {
         spotify_poll_now();
     }
     set_mode(c, "expanded", true);
+    mirror_sync(c);
     refresh_mascot(c, true);
 }
 
@@ -211,6 +229,7 @@ fn medium(c: &Ctx) -> bool {
         || a.prefs.focus_end > nq_common::now_ms()
         || a.mon.providers.iter().any(|p| p.permission.is_some() || p.ask.is_some() || p.plan.is_some() || matches!(p.state.as_str(), "running" | "sending" | "question"))
         || a.attention_until > t
+        || a.toast_until > t
         || a.carrying
 }
 
@@ -258,12 +277,15 @@ fn update_compact(c: &Ctx) {
     let t = a.t0.elapsed().as_secs_f32() * 1000.0;
     let (mut kind, mut lead, mut right) = ("eyes", String::new(), String::new());
     let top = top_provider(&a);
-    let agent_color = |p: &nq_hooks::Provider| if p.agent == "codex" { "3b82f6" } else { "d97757" };
+    let agent_color = |p: &nq_hooks::Provider| agent_info(&p.agent).3;
     if let Some((msg, until)) = &a.message {
         if *until > t {
             kind = "message";
             lead = msg.clone();
         }
+    }
+    if kind == "eyes" && a.toast_until > t {
+        kind = "toast";
     }
     if kind == "eyes" && a.volume_hud_until > t {
         kind = "volume";
@@ -936,15 +958,16 @@ fn state_word(s: &str) -> (&'static str, &'static str) {
 fn push_monitor(c: &Ctx) {
     let st = c.ui.global::<St>();
     let a = c.app.borrow();
-    let installed = |p: &str| if p == "codex" { nq_hooks::is_installed(nq_hooks::Agent::Codex) } else { nq_hooks::is_installed(nq_hooks::Agent::Claude) };
+    // installed state comes from the hook monitor, which caches it (no file reads here)
+    let installed = |id: &str| a.mon.providers.iter().any(|p| p.provider == id && p.hooks_installed);
     let mut provs = vec![];
-    for (id, name, col) in [("claudecode", "Claude Code", "d97757"), ("codex", "Codex", "3b82f6")] {
+    for (id, _, name, col) in AGENTS {
         let state = a.mon.providers.iter().find(|p| p.provider == id).map(|p| p.state.clone()).unwrap_or_default();
         provs.push(ProvV { id: ss(id), name: ss(name), state: ss(state), installed: installed(id), color: color(col) });
     }
     st.set_providers(model(provs));
     let tab = a.ai_tab.clone();
-    let (name, col) = if tab == "codex" { ("Codex", "3b82f6") } else { ("Claude Code", "d97757") };
+    let (_, _, name, col) = agent_info(&tab);
     st.set_ai_tab(ss(&tab));
     st.set_ai_name(ss(name));
     st.set_ai_color(color(col));
@@ -1006,7 +1029,7 @@ fn push_monitor(c: &Ctx) {
             let proj = std::path::Path::new(&h.project).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             HistV {
                 title: ss(if h.prompt.is_empty() { "Task".to_string() } else { h.prompt.lines().next().unwrap_or("").to_string() }),
-                sub: ss(format!("{} · {} · {} · {} file(s)", if h.agent == "codex" { "Codex" } else { "Claude Code" }, proj, mmss(h.seconds), h.files.len())),
+                sub: ss(format!("{} · {} · {} · {} file(s)", agent_info(&h.agent).2, proj, mmss(h.seconds), h.files.len())),
                 result: ss(&h.result),
             }
         })
@@ -1220,12 +1243,33 @@ fn push_chat(c: &Ctx) {
     let a = c.app.borrow();
     let v: Vec<MsgV> = a.chat.iter().map(|m| MsgV { me: m.role == "user", text: ss(&m.text) }).collect();
     let ctx = a.chat_ctx.as_ref().map(|x| x.app.clone()).unwrap_or_default();
-    let fix = a.fix.is_some();
+    let fix = a.fix.is_some() || a.word_fix.is_some();
     drop(a);
     let st = c.ui.global::<St>();
     st.set_chat(model(v));
     st.set_chat_context(ss(ctx));
     st.set_fix_ready(fix);
+}
+
+/// The editor extension's report as chat context: which file, where, and its errors. Project mode.
+fn editor_ctx() -> Option<ChatCtx> {
+    let e = nq_hooks::editor_state()?;
+    let s = |k: &str| e[k].as_str().unwrap_or("").to_string();
+    let app = if s("app").contains("antigravity") { "Antigravity" } else { "VS Code" };
+    let file = s("file");
+    let mut title = if file.is_empty() { "no file open".to_string() } else { format!("{file}, line {}", e["line"].as_u64().unwrap_or(0)) };
+    let problems: Vec<String> = e["diagnostics"].as_array().into_iter().flatten().take(8)
+        .map(|d| format!("{} line {}: {} ({})", d["file"].as_str().unwrap_or(""), d["line"], d["message"].as_str().unwrap_or(""), d["severity"].as_str().unwrap_or("")))
+        .collect();
+    if !problems.is_empty() {
+        title += &format!("\nProblems:\n{}", problems.join("\n"));
+    }
+    let sel = s("selection");
+    if !sel.is_empty() {
+        title += &format!("\nSelected:\n{}", sel.chars().take(1500).collect::<String>());
+    }
+    let ws = s("workspace");
+    Some(ChatCtx { app: app.into(), title, picture: None, project: Some(ws).filter(|w| std::path::Path::new(w).is_dir()) })
 }
 
 fn project_dir(c: &Ctx) -> Option<String> {
@@ -1243,12 +1287,13 @@ fn chat_send(c: &Ctx, text: String) {
     c.ui.global::<St>().set_chat_busy(true);
     push_chat(c);
     let history: Vec<nq_buddy::ChatMsg> = c.app.borrow().chat.iter().rev().skip(1).take(10).rev().cloned().collect();
-    let cctx = c.app.borrow().chat_ctx.clone();
+    // nothing dropped on: the editor you're working in is the context
+    let cctx = c.app.borrow().chat_ctx.clone().or_else(editor_ctx);
     let wants_fix = {
         let l = text.to_lowercase();
         l.starts_with("fix") || l.contains("fix it") || l.contains("fix this")
     };
-    let project = project_dir(c);
+    let project = project_dir(c).or_else(|| cctx.as_ref().and_then(|x| x.project.clone()));
     std::thread::spawn(move || {
         let ctx = cctx.map(|x| nq_buddy::Context { app: x.app, title: x.title, picture: x.picture, project: x.project });
         if wants_fix {
@@ -1288,11 +1333,15 @@ fn buddy_drop(c: &Ctx, x: i32, y: i32) {
         let Some(info) = nq_buddy::window_at(x, y, pid) else {
             return ui_do(|c| say(c, "There's no window there", 2000.0));
         };
+        if info.process == "winword" {
+            return ui_do(word_check);
+        }
         let pic = nq_buddy::screenshot(&info);
         ui_do(move |c| {
             c.app.borrow_mut().chat_ctx = Some(ChatCtx { app: info.app.clone(), title: info.title.clone(), picture: pic, project: None });
             c.app.borrow_mut().chat.clear();
             c.app.borrow_mut().fix = None;
+            c.app.borrow_mut().word_fix = None;
             go(c, "chat");
             chat_send(c, format!("What's going on in {}?", info.app));
         });
@@ -1362,12 +1411,42 @@ fn sync_settings(c: &Ctx) {
     }));
     cfg.set_claude_installed(nq_hooks::is_installed(nq_hooks::Agent::Claude));
     cfg.set_codex_installed(nq_hooks::is_installed(nq_hooks::Agent::Codex));
+    cfg.set_antigravity_installed(nq_hooks::is_installed(nq_hooks::Agent::Antigravity));
     let ais = nq_buddy::available_ai();
-    cfg.set_claude_cli(ais.iter().any(|a| matches!(a, nq_buddy::Ai::Claude)));
-    cfg.set_codex_cli(ais.iter().any(|a| matches!(a, nq_buddy::Ai::Codex)));
-    cfg.set_buddy_ai(ss(match nq_buddy::preferred_ai() {
-        Some(nq_buddy::Ai::Codex) => "codex",
-        _ => "claude",
+    cfg.set_claude_cli(ais.contains(&nq_buddy::Ai::Claude));
+    cfg.set_codex_cli(ais.contains(&nq_buddy::Ai::Codex));
+    let brain = nq_buddy::preferred_ai();
+    cfg.set_brain(ss(brain.map(|b| b.id()).unwrap_or("")));
+    cfg.set_brain_help(ss(match brain {
+        None => "Connect one first: install Claude Code or Codex, or add an API key below.".to_string(),
+        Some(nq_buddy::Ai::Api(k)) => format!("{} with your own key ({}). Fixing code still uses Claude Code or Codex.", k.label(), nq_buddy::api_model(k)),
+        Some(_) => "Uses the CLI you are already logged in to, same as in your terminal.".to_string(),
+    }));
+    {
+        use nq_buddy::{api::has_key, api_model, Provider};
+        cfg.set_chatgpt_key(has_key(Provider::ChatGpt));
+        cfg.set_claude_key(has_key(Provider::Claude));
+        cfg.set_gemini_key(has_key(Provider::Gemini));
+        cfg.set_chatgpt_model(ss(api_model(Provider::ChatGpt)));
+        cfg.set_claude_model(ss(api_model(Provider::Claude)));
+        cfg.set_gemini_model(ss(api_model(Provider::Gemini)));
+    }
+    cfg.set_editor_status(ss(match nq_hooks::editor_state() {
+        Some(e) => format!("Connected to {}. {} sees the file you're in and applies fixes you approve, with undo.", if e["app"].as_str().unwrap_or("").contains("antigravity") { "Antigravity" } else { "VS Code" }, p.name),
+        None => format!("Lets {} see the file you're working on and apply fixes you approve, with undo.", p.name),
+    }));
+    cfg.set_greet(p.greet);
+    cfg.set_user_name(ss(&p.user_name));
+    cfg.set_msg_whatsapp(p.msg_whatsapp);
+    cfg.set_msg_instagram(p.msg_instagram);
+    cfg.set_msg_email(p.msg_email);
+    cfg.set_msg_chat(p.msg_chat);
+    cfg.set_msg_status(ss(if !nq_notify::available() {
+        "Can't read Windows notifications on this PC."
+    } else if !win::toasts_enabled() {
+        "Turn on Windows notifications first (Settings → System → Notifications). You can switch off each app's own banners; the notch still shows them."
+    } else {
+        "Shown for 5 seconds when a message arrives. Nothing is saved."
     }));
     cfg.set_spotify_connected(nq_spotify::is_connected());
     cfg.set_autostart(win::autostart_get());
@@ -1409,9 +1488,15 @@ fn set_pref_bool(c: &Ctx, key: &str, v: bool) {
             "volumeHud" => p.volume_hud = v,
             "batteryWarn" => p.battery_warn = v,
             "testMode" => p.test_mode = v,
+            "greet" => p.greet = v,
+            "msgWhatsapp" => p.msg_whatsapp = v,
+            "msgInstagram" => p.msg_instagram = v,
+            "msgEmail" => p.msg_email = v,
+            "msgChat" => p.msg_chat = v,
             _ => {}
         }
         p.save();
+        messages_sync(p);
     }
     sync_settings(c);
     refresh_mascot(c, true);
@@ -1445,12 +1530,42 @@ fn set_pref_str(c: &Ctx, key: &str, v: &str) {
                 return;
             }
         }
-        "buddyAi" => nq_buddy::set_preferred_ai(if v == "codex" { nq_buddy::Ai::Codex } else { nq_buddy::Ai::Claude }),
+        "brain" => {
+            let Some(ai) = nq_buddy::Ai::from_id(v) else { return };
+            nq_buddy::set_preferred_ai(ai);
+            let msg = match ai {
+                nq_buddy::Ai::Api(k) if !nq_buddy::api::has_key(k) => format!("Add your {} key below first.", k.label()),
+                nq_buddy::Ai::Claude | nq_buddy::Ai::Codex if !nq_buddy::available_ai().contains(&ai) => {
+                    format!("{} isn't installed on this PC.", if ai == nq_buddy::Ai::Codex { "Codex" } else { "Claude Code" })
+                }
+                _ => String::new(),
+            };
+            c.settings.global::<Cfg>().set_key_status(ss(msg));
+        }
+        k if k.starts_with("apiKey:") || k.starts_with("model:") => {
+            let (kind, id) = k.split_once(':').unwrap_or_default();
+            let Some(prov) = nq_buddy::Provider::from_id(id) else { return };
+            let msg = if kind == "model" {
+                nq_buddy::set_api_model(prov, v.trim());
+                format!("{} will use {}.", prov.label(), nq_buddy::api_model(prov))
+            } else {
+                match nq_buddy::api::set_key(prov, v) {
+                    Ok(()) if v.trim().is_empty() => format!("{} key removed.", prov.label()),
+                    Ok(()) => {
+                        nq_buddy::set_preferred_ai(nq_buddy::Ai::Api(prov)); // you just added it: use it
+                        format!("{} key saved. {} now answers with {}.", prov.label(), c.app.borrow().prefs.name, prov.label())
+                    }
+                    Err(e) => e,
+                }
+            };
+            c.settings.global::<Cfg>().set_key_status(ss(msg));
+        }
         _ => {
             let mut a = c.app.borrow_mut();
             let p = &mut a.prefs;
             match key {
                 "name" => p.name = v.trim().chars().take(18).collect::<String>(),
+                "userName" => p.user_name = v.trim().chars().take(24).collect::<String>(),
                 "eye" => p.eye = v.into(),
                 "body" => p.body = v.into(),
                 "palette" => p.palette = v.into(),
@@ -1462,7 +1577,7 @@ fn set_pref_str(c: &Ctx, key: &str, v: &str) {
                 _ => {}
             }
             if p.name.is_empty() {
-                p.name = "Notiq".into();
+                p.name = "Nova".into();
             }
             p.save();
             a.engine.hop(t);
@@ -1505,10 +1620,20 @@ fn info_refresh() {
 fn settings_action(c: &Ctx, action: &str) {
     let t = now(c);
     match action {
-        "claude:install" | "codex:install" | "claude:uninstall" | "codex:uninstall" => {
-            let agent = if action.starts_with("codex") { nq_hooks::Agent::Codex } else { nq_hooks::Agent::Claude };
-            let res = if action.ends_with(":install") { nq_hooks::install(agent) } else { nq_hooks::uninstall(agent) };
-            let msg = match (res, action.ends_with(":install")) {
+        "editor:install" => {
+            c.settings.global::<Cfg>().set_editor_status(ss("Installing…"));
+            std::thread::spawn(|| {
+                let msg = install_editor_extension();
+                ui_do(move |c| c.settings.global::<Cfg>().set_editor_status(ss(msg)));
+            });
+        }
+        a if a.ends_with(":install") || a.ends_with(":uninstall") => {
+            let (key, what) = a.split_once(':').unwrap_or_default();
+            let Some(agent) = nq_hooks::Agent::from_key(key) else { return };
+            let install = what == "install";
+            let res = if install { nq_hooks::install(agent) } else { nq_hooks::uninstall(agent) };
+            let msg = match (res, install) {
+                (Ok(()), true) if agent == nq_hooks::Agent::Antigravity => "Connected. Start a new conversation in Antigravity to see it here.".to_string(),
                 (Ok(()), true) => "Connected. Start a new session in your terminal to see it here.".to_string(),
                 (Ok(()), false) => "Disconnected.".to_string(),
                 (Err(e), _) => e,
@@ -1643,6 +1768,7 @@ fn on_win_event(e: win::Event) {
                 }
             }
         }
+        win::Event::Unlock => greet(&c),
         win::Event::Wake(args) => {
             if args.contains("--settings") {
                 open_settings(&c, "");
@@ -1725,7 +1851,7 @@ fn wire(c: &Rc<Ctx>) {
     st.on_ai_install(|| {
         let c = ctx();
         let tab = c.app.borrow().ai_tab.clone();
-        settings_action(&c, if tab == "codex" { "codex:install" } else { "claude:install" });
+        settings_action(&c, &format!("{}:install", agent_info(&tab).1));
         let msg = c.settings.global::<Cfg>().get_ai_status().to_string();
         say(&c, &msg, 3000.0);
     });
@@ -1911,14 +2037,40 @@ fn wire(c: &Rc<Ctx>) {
     });
     st.on_fix_apply(|| {
         let c = ctx();
+        let word = c.app.borrow_mut().word_fix.take();
+        if let Some(fixes) = word {
+            push_chat(&c);
+            nova_says(&c, "Fixing it in Word…".into());
+            c.ui.global::<St>().set_chat_busy(true);
+            std::thread::spawn(move || {
+                let r = nq_word::apply_fixes(&fixes);
+                ui_do(move |c| {
+                    let msg = match r {
+                        Ok((done, all)) => {
+                            chime(c, "fix");
+                            format!("Done: {done} of {all} fixed, as tracked changes so you can review them in Word.")
+                        }
+                        Err(e) => e,
+                    };
+                    nova_says(c, msg);
+                });
+            });
+            return;
+        }
         let Some((dir, edits)) = c.app.borrow_mut().fix.take() else { return };
         push_chat(&c);
         nova_says(&c, "On it! Watch the file…".into());
         c.ui.global::<St>().set_chat_busy(true);
         std::thread::spawn(move || {
-            let r = nq_buddy::apply_fix(&dir, &edits, |_| {});
+            // with the editor extension connected the change lands in the editor (one undo step per change)
+            let editor = nq_hooks::editor_state().is_some();
+            let r = if editor { editor_apply(&dir, &edits) } else { nq_buddy::apply_fix(&dir, &edits, |_| {}) };
             ui_do(move |c| {
                 let msg = match r {
+                    Ok(()) if editor => {
+                        chime(c, "fix");
+                        "Done! It's in your editor: Ctrl+Z undoes it.".to_string()
+                    }
                     Ok(()) => {
                         chime(c, "fix");
                         "Done! I kept a .notiq-bak copy of every file I changed.".to_string()
@@ -1932,6 +2084,7 @@ fn wire(c: &Rc<Ctx>) {
     st.on_fix_cancel(|| {
         let c = ctx();
         c.app.borrow_mut().fix = None;
+        c.app.borrow_mut().word_fix = None;
         nq_buddy::cancel();
         nova_says(&c, "Okay, I won't touch anything.".into());
     });
@@ -1940,6 +2093,232 @@ fn wire(c: &Rc<Ctx>) {
     cfg.on_set_bool(|k, v| set_pref_bool(&ctx(), &k, v));
     cfg.on_set_str(|k, v| set_pref_str(&ctx(), &k, &v));
     cfg.on_action(|a| settings_action(&ctx(), &a));
+}
+
+// ---------------------------------------------------------------- greeting
+
+/// A different line each time, suited to the time of day; never the same one twice in a row.
+fn greeting(hour: i64, name: &str, last: &mut usize, seed: u64) -> String {
+    let n = if name.is_empty() { String::new() } else { format!(", {name}") };
+    let timed = match hour {
+        5..=11 => "Good morning",
+        12..=17 => "Good afternoon",
+        18..=22 => "Good evening",
+        _ => "Burning the midnight oil",
+    };
+    let lines = [
+        format!("Welcome back{n}"),
+        format!("{timed}{n}"),
+        format!("Hey{n}, good to see you"),
+        format!("There you are{n}"),
+        format!("Nice to have you back{n}"),
+        format!("Hi{n}! Ready when you are"),
+        format!("Look who's back{n}"),
+        format!("{timed}{n}. Let's go"),
+        format!("Missed you{n}"),
+        format!("Back at it{n}?"),
+    ];
+    let mut i = (seed % lines.len() as u64) as usize;
+    if i == *last {
+        i = (i + 1) % lines.len();
+    }
+    *last = i;
+    lines[i].clone()
+}
+
+fn greet(c: &Ctx) {
+    let (on, name) = {
+        let p = &c.app.borrow().prefs;
+        (p.greet, if p.user_name.trim().is_empty() { win::first_name() } else { p.user_name.trim().to_string() })
+    };
+    if !on {
+        return;
+    }
+    let ms = nq_common::now_ms();
+    let (_, _, _, h, _, _) = nq_extras::local_parts(ms);
+    let line = greeting(h, &name, &mut c.app.borrow_mut().last_greet, ms / 7);
+    let t = now(c);
+    let v = {
+        let mut a = c.app.borrow_mut();
+        a.engine.feel("happy", t, 1600.0);
+        a.engine.wave_until = t + 1400.0;
+        a.engine.hop(t);
+        a.prefs.sound_volume
+    };
+    sound::voice("hi", v);
+    say(c, &line, 3800.0);
+    go_fast(c);
+}
+
+// ---------------------------------------------------------------- message popups
+
+static MSG_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MSG_THREAD: std::sync::Once = std::sync::Once::new();
+
+/// The poll thread starts the first time a source is switched on; while all are off it holds nothing open.
+fn messages_sync(p: &Prefs) {
+    let on = p.msg_whatsapp || p.msg_instagram || p.msg_email || p.msg_chat;
+    MSG_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+    if on {
+        MSG_THREAD.call_once(|| {
+            std::thread::spawn(|| {
+                let mut w: Option<nq_notify::Watcher> = None;
+                loop {
+                    std::thread::sleep(Duration::from_secs(2)); // toasts are deleted when dismissed: poll often (an idle poll is two file stats)
+                    if !MSG_ON.load(std::sync::atomic::Ordering::Relaxed) {
+                        w = None;
+                        continue;
+                    }
+                    let watcher = w.get_or_insert_with(nq_notify::Watcher::new);
+                    for t in watcher.poll().unwrap_or_default() {
+                        ui_do(move |c| on_toast(c, t));
+                    }
+                }
+            });
+        });
+    }
+}
+
+fn on_toast(c: &Ctx, t: nq_notify::Toast) {
+    let source = {
+        let p = &c.app.borrow().prefs;
+        match t.source.as_str() {
+            "whatsapp" if p.msg_whatsapp => "whatsapp",
+            "instagram" if p.msg_instagram => "instagram",
+            "email" if p.msg_email => "email",
+            "telegram" | "messenger" | "discord" | "slack" | "teams" if p.msg_chat => "chat",
+            _ => return,
+        }
+    };
+    if nq_common::now_ms().saturating_sub(t.at_ms) > 120_000 {
+        return; // an old one (e.g. delivered while the PC slept)
+    }
+    let st = c.ui.global::<St>();
+    st.set_toast_source(ss(source));
+    st.set_toast_app(ss(&t.app));
+    st.set_toast_title(ss(if t.title.is_empty() { &t.app } else { &t.title }));
+    st.set_toast_body(ss(&t.body));
+    let now = now(c);
+    {
+        let mut a = c.app.borrow_mut();
+        a.toast_until = now + 5000.0;
+        a.engine.feel("curious", now, 1200.0);
+        a.engine.hop(now);
+    }
+    chime(c, "pop");
+    settle(c);
+    go_fast(c);
+}
+
+// ---------------------------------------------------------------- mirror
+
+/// The camera runs only while the mirror page is open; leaving stops it at once.
+fn mirror_sync(c: &Ctx) {
+    let st = c.ui.global::<St>();
+    let want = st.get_mode() == "expanded" && st.get_view() == "mirror";
+    let has = c.app.borrow().camera.is_some();
+    if want && !has {
+        st.set_mirror_live(false);
+        st.set_mirror_error(ss(""));
+        let cam = nq_camera::Camera::start(|e| match e {
+            nq_camera::Event::Frame { width, height, rgba } => ui_do(move |c| on_mirror_frame(c, width, height, rgba)),
+            nq_camera::Event::Error(msg) => ui_do(move |c| {
+                let st = c.ui.global::<St>();
+                st.set_mirror_live(false);
+                st.set_mirror_error(ss(msg));
+            }),
+        });
+        c.app.borrow_mut().camera = Some(cam);
+    } else if !want && has {
+        if let Some(mut cam) = c.app.borrow_mut().camera.take() {
+            cam.stop();
+        }
+        st.set_mirror_live(false);
+        st.set_mirror(slint::Image::default());
+    }
+}
+
+fn on_mirror_frame(c: &Ctx, w: u32, h: u32, mut rgba: Vec<u8>) {
+    if c.app.borrow().camera.is_none() || rgba.len() != (w * h * 4) as usize {
+        return; // a frame that was already on its way when the camera stopped
+    }
+    let n = w as usize;
+    for row in rgba.chunks_exact_mut(n * 4) {
+        for i in 0..n / 2 {
+            for k in 0..4 {
+                row.swap(i * 4 + k, (n - 1 - i) * 4 + k); // a mirror shows you flipped
+            }
+        }
+    }
+    let st = c.ui.global::<St>();
+    st.set_mirror(slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&rgba, w, h)));
+    st.set_mirror_live(true);
+}
+
+// ---------------------------------------------------------------- Word & editor fixes
+
+/// Nova dropped on Word: read the open document, ask for spelling/grammar fixes, offer to apply them.
+fn word_check(c: &Ctx) {
+    {
+        let mut a = c.app.borrow_mut();
+        a.chat_ctx = Some(ChatCtx { app: "Word".into(), title: String::new(), picture: None, project: None });
+        a.chat.clear();
+        a.fix = None;
+        a.word_fix = None;
+        a.chat.push(nq_buddy::ChatMsg { role: "user".into(), text: "Check my document for mistakes".into() });
+    }
+    go(c, "chat");
+    c.ui.global::<St>().set_chat_busy(true);
+    push_chat(c);
+    std::thread::spawn(|| {
+        let res = nq_word::read_active(12_000).and_then(|doc| {
+            let reply = nq_buddy::ask_with(nq_word::FIX_RULES, &nq_word::fix_prompt(&doc))?;
+            Ok((doc.name, nq_word::parse_fixes(&reply)))
+        });
+        ui_do(move |c| match res {
+            Ok((name, fixes)) if fixes.is_empty() => nova_says(c, format!("I read {name} and found no spelling or grammar mistakes.")),
+            Ok((name, fixes)) => {
+                let list: Vec<String> = fixes.iter().take(5).map(|f| format!("- {} → {}", f.find, f.replace)).collect();
+                let more = if fixes.len() > 5 { format!("\n…and {} more.", fixes.len() - 5) } else { String::new() };
+                let msg = format!("I found {} fix(es) in {name}:\n{}{more}\n\nShall I apply them? They show up as tracked changes.", fixes.len(), list.join("\n"));
+                c.app.borrow_mut().word_fix = Some(fixes);
+                nova_says(c, msg);
+            }
+            Err(e) => nova_says(c, e),
+        });
+    });
+}
+
+/// Apply a proposed fix through the editor extension (each change is one undo step there).
+fn editor_apply(dir: &str, edits: &[nq_buddy::Edit]) -> Result<(), String> {
+    for e in edits {
+        let file = std::path::Path::new(dir).join(&e.file);
+        nq_hooks::editor_edit(&file.display().to_string(), &e.find, &e.replace, "Nova's fix")?;
+    }
+    Ok(())
+}
+
+/// Write the bundled extension to a temp file and hand it to each editor CLI that's installed.
+fn install_editor_extension() -> String {
+    use std::os::windows::process::CommandExt;
+    let file = std::env::temp_dir().join("notiq-editor.vsix");
+    if let Err(e) = std::fs::write(&file, VSIX) {
+        return format!("Couldn't write the extension: {e}");
+    }
+    let mut done = vec![];
+    for (cli, name) in [("code", "VS Code"), ("antigravity", "Antigravity")] {
+        // the editor CLIs are .cmd scripts on PATH, so they run through cmd
+        let out = std::process::Command::new("cmd").args(["/c", cli, "--install-extension"]).arg(&file).arg("--force").creation_flags(0x0800_0000).output();
+        if out.is_ok_and(|o| o.status.success()) {
+            done.push(name);
+        }
+    }
+    let _ = std::fs::remove_file(&file);
+    if done.is_empty() {
+        "Couldn't find VS Code or Antigravity. Install one (with its command-line tool), then try again.".into()
+    } else {
+        format!("Installed in {}. Reload the editor window to start it.", done.join(" and "))
+    }
 }
 
 fn helped(c: &Ctx) {
@@ -2001,7 +2380,11 @@ fn main() {
             chat: vec![],
             chat_ctx: None,
             fix: None,
+            word_fix: None,
             carrying: false,
+            toast_until: 0.0,
+            camera: None,
+            last_greet: usize::MAX,
             last_look: (9.0, 9.0, "-", 0.0),
             region: vec![],
             fast: true,
@@ -2014,6 +2397,7 @@ fn main() {
 
     wire(&c);
     sync_settings(&c);
+    messages_sync(&c.app.borrow().prefs);
     c.ui.global::<St>().set_note(ss(nq_extras::note_get()));
     c.ui.global::<St>().set_focus_chosen_min((c.app.borrow().prefs.focus_sec / 60) as i32);
     push_files(&c, nq_extras::tray_get());
@@ -2113,4 +2497,20 @@ fn main() {
         open_settings(&c, "");
     }
     slint::run_event_loop_until_quit().expect("event loop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::greeting;
+
+    #[test]
+    fn greetings_vary_and_fit_the_time() {
+        let mut last = usize::MAX;
+        let a = greeting(9, "Sam", &mut last, 1);
+        let b = greeting(9, "Sam", &mut last, 1); // same seed: still a different line
+        assert_ne!(a, b);
+        assert_eq!(greeting(9, "Sam", &mut usize::MAX.clone(), 1), "Good morning, Sam");
+        assert_eq!(greeting(23, "", &mut usize::MAX.clone(), 1), "Burning the midnight oil");
+        assert_eq!(greeting(14, "Sam", &mut usize::MAX.clone(), 0), "Welcome back, Sam");
+    }
 }

@@ -25,6 +25,9 @@ nq-hooks = { path = "crates/nq-hooks" }
 nq-spotify = { path = "crates/nq-spotify" }
 nq-extras = { path = "crates/nq-extras" }
 nq-buddy = { path = "crates/nq-buddy" }
+nq-notify = { path = "crates/nq-notify" }
+nq-camera = { path = "crates/nq-camera" }
+nq-word = { path = "crates/nq-word" }
 
 [dependencies.windows]
 workspace = true
@@ -33,6 +36,7 @@ features = [
   "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_System_Threading",
   "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_Media_Audio",
   "Win32_Media_Multimedia", "Win32_System_Registry", "Win32_Graphics_Dwm", "Win32_System_Com",
+  "Win32_System_RemoteDesktop", "Win32_Security_Authentication_Identity", "Win32_System_ProcessStatus",
 ]
 
 [build-dependencies]

@@ -156,6 +156,7 @@ export component Switch inherits Rectangle {
 export component Field inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder;
+    in property <bool> secret;
     out property <bool> focused: ti.has-focus;
     callback accepted(string);
     callback edited(string);
@@ -173,6 +174,7 @@ export component Field inherits Rectangle {
         color: white;
         font-size: 12px;
         single-line: true;
+        input-type: root.secret ? InputType.password : InputType.text;
         accepted => { root.accepted(self.text); }
         edited => { root.edited(self.text); }
     }

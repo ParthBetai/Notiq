@@ -100,6 +100,8 @@ pub enum Event {
     TrayMenu(u32),
     Clipboard,
     Wake(String),
+    /// The user unlocked Windows (or signed back in to this session).
+    Unlock,
 }
 
 thread_local! {
@@ -119,6 +121,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_HOTKEY => emit(Event::Hotkey(wp.0 as i32)),
         WM_CLIPBOARDUPDATE => emit(Event::Clipboard),
+        // WM_WTSSESSION_CHANGE: WTS_SESSION_LOGON (5) / WTS_SESSION_UNLOCK (8)
+        0x02B1 if matches!(wp.0, 5 | 8) => emit(Event::Unlock),
         WM_COMMAND => emit(Event::TrayMenu((wp.0 & 0xffff) as u32)),
         WM_COPYDATA => {
             let cds = &*(lp.0 as *const COPYDATASTRUCT);
@@ -148,6 +152,7 @@ pub fn create_message_window(handler: impl Fn(Event) + 'static) -> HWND {
         // a real (hidden) top-level window rather than HWND_MESSAGE so FindWindow + tray menus work
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("Notiq"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst.into()), None).unwrap_or_default();
         let _ = AddClipboardFormatListener(hwnd);
+        let _ = windows::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(hwnd, windows::Win32::System::RemoteDesktop::NOTIFY_FOR_THIS_SESSION);
         MSG_HWND.with(|m| *m.borrow_mut() = hwnd);
         hwnd
     }
@@ -314,3 +319,26 @@ pub fn restart() {
 
 
 
+
+/// The user's first name for greetings: the Windows display name ("Parth Betai" → "Parth"), else the login name.
+pub fn first_name() -> String {
+    use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    let display = unsafe { GetUserNameExW(NameDisplay, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len) };
+    let name = if display { String::from_utf16_lossy(&buf[..len as usize]) } else { std::env::var("USERNAME").unwrap_or_default() };
+    let first = name.split([' ', '.', '_']).find(|w| !w.is_empty()).unwrap_or("");
+    let mut cs = first.chars();
+    cs.next().map(|c| c.to_uppercase().chain(cs).collect()).unwrap_or_default()
+}
+
+/// Windows notifications switched on (Settings → System → Notifications)? Message popups need them.
+pub fn toasts_enabled() -> bool {
+    use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_DWORD};
+    let mut v = 1u32;
+    let mut len = 4u32;
+    let r = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\PushNotifications"), w!("ToastEnabled"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut _), Some(&mut len))
+    };
+    r.is_err() || v != 0
+}

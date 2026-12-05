@@ -44,10 +44,28 @@ export global Cfg {
     // AI
     in property <bool> claude-installed;
     in property <bool> codex-installed;
+    in property <bool> antigravity-installed;
     in property <string> ai-status;
-    in property <string> buddy-ai: "claude";
+    in property <string> editor-status;
+    in property <string> brain: "claudecode";
+    in property <string> brain-help;
     in property <bool> claude-cli;
     in property <bool> codex-cli;
+    in property <bool> chatgpt-key;
+    in property <bool> claude-key;
+    in property <bool> gemini-key;
+    in property <string> chatgpt-model;
+    in property <string> claude-model;
+    in property <string> gemini-model;
+    in property <string> key-status;
+    // Greeting & messages
+    in property <bool> greet: true;
+    in-out property <string> user-name;
+    in property <bool> msg-whatsapp;
+    in property <bool> msg-instagram;
+    in property <bool> msg-email;
+    in property <bool> msg-chat;
+    in property <string> msg-status;
     // Music
     in property <bool> spotify-connected;
     in property <string> spotify-status;
@@ -135,6 +153,66 @@ component Chips inherits HorizontalLayout {
     }
 }
 
+// Hooks for one coding agent: connect / disconnect.
+component AgentRow inherits Row {
+    in property <string> key;
+    in property <bool> installed;
+    Btn {
+        text: root.installed ? "Disconnect" : "Connect";
+        bg: root.installed ? #2c2c2e : white;
+        fg: root.installed ? white : black;
+        hover-bg: root.installed ? #3a3a3c : #e5e5ea;
+        clicked => { Cfg.action(root.key + (root.installed ? ":uninstall" : ":install")); }
+    }
+}
+
+// Your own API key for one provider, plus the model it uses.
+component KeyRow inherits VerticalLayout {
+    in property <string> id;
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> has-key;
+    in property <string> model;
+    Row {
+        title: root.label;
+        help: root.has-key ? "Key saved, encrypted on this PC" : root.hint;
+        k := Field {
+            width: 170px;
+            secret: true;
+            placeholder: root.has-key ? "Saved. Paste to replace" : "Paste your API key";
+            accepted(t) => {
+                Cfg.set-str("apiKey:" + root.id, t);
+                self.text = "";
+            }
+        }
+        Btn {
+            text: "Save";
+            clicked => {
+                Cfg.set-str("apiKey:" + root.id, k.text);
+                k.text = "";
+            }
+        }
+        if root.has-key: Btn {
+            text: "Remove";
+            fg: #ff6961;
+            clicked => { Cfg.set-str("apiKey:" + root.id, ""); }
+        }
+    }
+    if root.has-key: Row {
+        title: "Model";
+        help: "Which " + root.label + " model answers";
+        m := Field {
+            width: 170px;
+            text: root.model;
+            accepted(t) => { Cfg.set-str("model:" + root.id, t); }
+        }
+        Btn {
+            text: "Save";
+            clicked => { Cfg.set-str("model:" + root.id, m.text); }
+        }
+    }
+}
+
 component NavItem inherits Rectangle {
     in property <string> id;
     in property <string> label;
@@ -204,7 +282,7 @@ export component SettingsWindow inherits Window {
                 Rectangle { height: 12px; }
                 NavItem { id: "nova"; label: "Nova"; icon: "chat"; }
                 NavItem { id: "general"; label: "General"; icon: "gear"; }
-                NavItem { id: "ai"; label: "Claude & Codex"; icon: "claude"; }
+                NavItem { id: "ai"; label: "AI"; icon: "claude"; }
                 NavItem { id: "music"; label: "Music"; icon: "music"; }
                 NavItem { id: "app"; label: "Notiq"; icon: "power"; }
                 Rectangle { }
@@ -325,6 +403,35 @@ export component SettingsWindow inherits Window {
                         Toggle { title: "Confetti"; help: "For long tasks and finished focus blocks"; key: "confetti"; value: Cfg.confetti; }
                     }
                     Group {
+                        title: "Greeting";
+                        Toggle { title: "Welcome back"; help: "Nova greets you when you unlock your PC, with a different line each time"; key: "greet"; value: Cfg.greet; }
+                        Row {
+                            title: "Your name";
+                            help: "Used in the greeting";
+                            un := Field {
+                                width: 150px;
+                                text: Cfg.user-name;
+                                placeholder: "Your first name";
+                                accepted(t) => { Cfg.set-str("userName", t); }
+                            }
+                            Btn {
+                                text: "Save";
+                                clicked => { Cfg.set-str("userName", un.text); }
+                            }
+                        }
+                    }
+                    Group {
+                        title: "Message popups";
+                        Row {
+                            title: "New messages in the notch";
+                            help: Cfg.msg-status;
+                        }
+                        Toggle { title: "WhatsApp"; help: "The app, or WhatsApp Web in your browser"; key: "msgWhatsapp"; value: Cfg.msg-whatsapp; }
+                        Toggle { title: "Instagram"; help: "The app, or instagram.com in your browser"; key: "msgInstagram"; value: Cfg.msg-instagram; }
+                        Toggle { title: "Email"; help: "Outlook, Mail, Thunderbird, Gmail in your browser"; key: "msgEmail"; value: Cfg.msg-email; }
+                        Toggle { title: "Other chat apps"; help: "Telegram, Messenger, Discord, Slack, Teams"; key: "msgChat"; value: Cfg.msg-chat; }
+                    }
+                    Group {
                         title: "Sounds & notifications";
                         Toggle { title: "Traffic-light sounds"; help: "Ding when done, pling for a question, low for an error"; key: "chimes"; value: Cfg.chimes; }
                         Row {
@@ -415,40 +522,66 @@ export component SettingsWindow inherits Window {
 
                 if Cfg.page == "ai": VerticalLayout {
                     Group {
-                        title: "Follow your AI live";
-                        Row {
+                        title: "Follow your coding agents live";
+                        AgentRow {
                             title: "Claude Code";
                             help: Cfg.claude-installed ? "Connected: the island shows what it does and asks you before risky steps." : "Adds local hooks to ~/.claude/settings.json (backup made).";
-                            Btn {
-                                text: Cfg.claude-installed ? "Disconnect" : "Connect";
-                                bg: Cfg.claude-installed ? #2c2c2e : white;
-                                fg: Cfg.claude-installed ? white : black;
-                                hover-bg: Cfg.claude-installed ? #3a3a3c : #e5e5ea;
-                                clicked => { Cfg.action(Cfg.claude-installed ? "claude:uninstall" : "claude:install"); }
-                            }
+                            key: "claude";
+                            installed: Cfg.claude-installed;
                         }
-                        Row {
+                        AgentRow {
                             title: "Codex";
                             help: Cfg.codex-installed ? "Connected: the island shows what Codex does." : "Adds local hooks to ~/.codex/hooks.json.";
-                            Btn {
-                                text: Cfg.codex-installed ? "Disconnect" : "Connect";
-                                bg: Cfg.codex-installed ? #2c2c2e : white;
-                                fg: Cfg.codex-installed ? white : black;
-                                hover-bg: Cfg.codex-installed ? #3a3a3c : #e5e5ea;
-                                clicked => { Cfg.action(Cfg.codex-installed ? "codex:uninstall" : "codex:install"); }
-                            }
+                            key: "codex";
+                            installed: Cfg.codex-installed;
+                        }
+                        AgentRow {
+                            title: "Antigravity";
+                            help: Cfg.antigravity-installed ? "Connected: the island shows what the Antigravity agent does." : "Adds local hooks to ~/.gemini/config/hooks.json (backup made).";
+                            key: "antigravity";
+                            installed: Cfg.antigravity-installed;
                         }
                         if Cfg.ai-status != "": Row {
                             title: Cfg.ai-status;
                         }
                     }
                     Group {
-                        title: "Who answers when you talk to Robo";
+                        title: "Your editor";
                         Row {
-                            title: "Robo's brain";
-                            help: Cfg.claude-cli || Cfg.codex-cli ? "Uses the CLI you are already logged in to. Same as in your terminal." : "Install Claude Code or Codex first.";
-                            Chip { text: "Claude Code"; on: Cfg.buddy-ai == "claude"; clicked => { Cfg.set-str("buddyAi", "claude"); } }
-                            Chip { text: "Codex"; on: Cfg.buddy-ai == "codex"; clicked => { Cfg.set-str("buddyAi", "codex"); } }
+                            title: "VS Code / Antigravity extension";
+                            help: Cfg.editor-status;
+                            Btn { text: "Install"; clicked => { Cfg.action("editor:install"); } }
+                        }
+                    }
+                    Group {
+                        title: "Who answers when you talk to " + Cfg.name;
+                        Row {
+                            title: Cfg.name + "'s brain";
+                            help: Cfg.brain-help;
+                        }
+                        Rectangle {
+                            height: 40px;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                padding-bottom: 10px;
+                                spacing: 6px;
+                                alignment: start;
+                                Chip { text: "Claude Code"; on: Cfg.brain == "claudecode"; clicked => { Cfg.set-str("brain", "claudecode"); } }
+                                Chip { text: "Codex"; on: Cfg.brain == "codex"; clicked => { Cfg.set-str("brain", "codex"); } }
+                                Chip { text: "ChatGPT"; on: Cfg.brain == "chatgpt"; clicked => { Cfg.set-str("brain", "chatgpt"); } }
+                                Chip { text: "Claude"; on: Cfg.brain == "claude"; clicked => { Cfg.set-str("brain", "claude"); } }
+                                Chip { text: "Gemini"; on: Cfg.brain == "gemini"; clicked => { Cfg.set-str("brain", "gemini"); } }
+                            }
+                        }
+                    }
+                    Group {
+                        title: "Your own API keys (for general questions)";
+                        KeyRow { id: "chatgpt"; label: "ChatGPT"; hint: "OpenAI key from platform.openai.com"; has-key: Cfg.chatgpt-key; model: Cfg.chatgpt-model; }
+                        KeyRow { id: "claude"; label: "Claude"; hint: "Anthropic key from console.anthropic.com"; has-key: Cfg.claude-key; model: Cfg.claude-model; }
+                        KeyRow { id: "gemini"; label: "Gemini"; hint: "Google key from aistudio.google.com"; has-key: Cfg.gemini-key; model: Cfg.gemini-model; }
+                        if Cfg.key-status != "": Row {
+                            title: Cfg.key-status;
                         }
                     }
                 }
@@ -494,7 +627,7 @@ export component SettingsWindow inherits Window {
                         title: "Privacy";
                         Row {
                             title: "Everything stays on your PC";
-                            help: "Claude Code and Codex status is read locally. Nova's answers come from the AI you connected. Spotify, weather and calendar talk directly to that service.";
+                            help: "Agent status and message popups are read locally and never saved. API keys are encrypted on this PC. The mirror camera is never recorded. Nova's answers come from the AI you picked; Spotify, weather and calendar talk directly to that service.";
                         }
                     }
                 }
