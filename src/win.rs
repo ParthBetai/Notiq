@@ -320,14 +320,38 @@ pub fn restart() {
 
 
 
-/// The user's first name for greetings: the Windows display name ("Parth Betai" → "Parth"), else the login name.
+static FIRST_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Looks the display name up once, on a worker: for domain accounts it can wait on a domain controller.
+pub fn first_name_init() {
+    std::thread::spawn(|| {
+        use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        let ok = unsafe { GetUserNameExW(NameDisplay, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len) };
+        let display = if ok && len > 0 { String::from_utf16_lossy(&buf[..len as usize]) } else { String::new() };
+        let name = first_of(&display);
+        let _ = FIRST_NAME.set(if name.is_empty() { first_of(&std::env::var("USERNAME").unwrap_or_default()) } else { name });
+    });
+}
+
+/// The user's first name for greetings: the Windows display name, else (or until it's looked up) the login name.
 pub fn first_name() -> String {
-    use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};
-    let mut buf = [0u16; 256];
-    let mut len = buf.len() as u32;
-    let display = unsafe { GetUserNameExW(NameDisplay, Some(windows::core::PWSTR(buf.as_mut_ptr())), &mut len) };
-    let name = if display { String::from_utf16_lossy(&buf[..len as usize]) } else { std::env::var("USERNAME").unwrap_or_default() };
-    let first = name.split([' ', '.', '_']).find(|w| !w.is_empty()).unwrap_or("");
+    FIRST_NAME.get().cloned().unwrap_or_else(|| first_of(&std::env::var("USERNAME").unwrap_or_default()))
+}
+
+/// "Parth Betai", "Betai, Parth" (directory style), "Parth Betai, Jr." and "parth.betai" all give "Parth".
+fn first_of(name: &str) -> String {
+    const SUFFIXES: [&str; 11] = ["jr", "sr", "ii", "iii", "iv", "phd", "md", "esq", "mba", "dds", "cpa"];
+    let word = |s: &str| s.split([' ', '.', '_', ',']).find(|w| !w.is_empty()).unwrap_or("").to_string();
+    let first = match name.split_once(',') {
+        // after the comma: the first name ("Last, First"), unless it's a suffix ("Jane Doe, PhD")
+        Some((last, rest)) => {
+            let w = word(rest);
+            if w.is_empty() || SUFFIXES.contains(&w.to_lowercase().as_str()) { word(last) } else { w }
+        }
+        None => word(name),
+    };
     let mut cs = first.chars();
     cs.next().map(|c| c.to_uppercase().chain(cs).collect()).unwrap_or_default()
 }
@@ -403,5 +427,17 @@ pub fn overlay_move(hwnd: HWND, x: i32, y: i32) {
 pub fn overlay_close(hwnd: HWND) {
     unsafe {
         let _ = DestroyWindow(hwnd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn first_of_names() {
+        let names = [("Parth Betai", "Parth"), ("Betai, Parth", "Parth"), ("parth.betai", "Parth"), ("Betai,", "Betai"), ("", ""),
+            ("Parth Betai, Jr.", "Parth"), ("Jane Doe, PhD", "Jane"), ("Smith, John, Jr.", "John")];
+        for (full, want) in names {
+            assert_eq!(super::first_of(full), want, "{full}");
+        }
     }
 }

@@ -2085,7 +2085,7 @@ export component Island inherits Window {
             }
         }
     }
-    // confetti (Rust moves the pieces; the window region opens up while it falls)
+    // confetti (Rust moves the pieces; the window region follows them while they fall)
     for p in St.confetti: Rectangle {
         x: p.x;
         y: p.y;

@@ -89,11 +89,11 @@ export component Btn inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked;
     height: 28px;
-    min-width: 28px;
+    min-width: max(28px, hl.min-width); // never narrower than its label, so a crowded row can't squeeze it out of its card
     border-radius: self.height / 2;
     background: !enabled ? bg.with-alpha(0.4) : ta.pressed ? hover-bg.darker(0.15) : ta.has-hover ? hover-bg : bg;
     opacity: enabled ? 1 : 0.6;
-    HorizontalLayout {
+    hl := HorizontalLayout {
         padding-left: root.text == "" ? 0 : 12px;
         padding-right: root.text == "" ? 0 : 12px;
         spacing: 6px;

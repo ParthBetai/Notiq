@@ -172,24 +172,44 @@ impl Hub {
         g.editor_seen = Some(Instant::now());
         match route {
             EDITOR_STATE => {
-                if data.is_object() {
+                // Keep the window you were in last: a background window only takes over when it gets focus, or once
+                // that window went quiet (closed; windows post at least every 30 s). Older extensions don't say.
+                let same = g.editor.as_ref().is_some_and(|e| e["window"] == data["window"]);
+                let quiet = g.editor_at.is_none_or(|t| t.elapsed() > Duration::from_secs(75));
+                if data.is_object() && (data.get("focused").is_none_or(truthy) || same || quiet) {
                     g.editor = Some(data);
+                    g.editor_at = Some(Instant::now());
                 }
             }
             EDITOR_RESULT => {
-                let id = js_string(&data["id"]);
-                if !id.is_empty() {
+                // Only while editor_edit still waits for this id: a late answer would never be read.
+                if let Some(slot) = g.editor_results.get_mut(&js_string(&data["id"])) {
                     let err = cut(&js_string(&data["error"]), 300);
                     let res = if truthy(&data["ok"]) { Ok(()) } else { Err(if err.is_empty() { "The editor couldn't make the change.".into() } else { err }) };
-                    g.editor_results.insert(id, res);
+                    *slot = Some(res);
                     self.editor_cv.notify_all();
                 }
             }
             _ => {
                 let wait = req.target.split_once("wait=").and_then(|(_, w)| w.split('&').next()?.parse::<u64>().ok()).unwrap_or(0).min(25);
-                let (mut g, _) = self.editor_cv.wait_timeout_while(g, Duration::from_secs(wait), |g| g.editor_jobs.is_empty()).unwrap_or_else(|e| e.into_inner());
+                // A job carries the window whose state Nova used; a poller without `w` (an older extension) takes any job.
+                let query = req.target.split_once('?').map_or("", |(_, q)| q);
+                let w = query.split('&').find_map(|p| p.strip_prefix("w=")).unwrap_or("");
+                let mine = |j: &Value| w.is_empty() || j["window"].as_str().is_none_or(|t| t == w);
+                let (mut g, _) = self.editor_cv.wait_timeout_while(g, Duration::from_secs(wait), |g| !g.editor_jobs.iter().any(|j| mine(j))).unwrap_or_else(|e| e.into_inner());
+                // The extension may have gone while we waited (Reload Window): leave the jobs for the next poller.
+                let _ = stream.set_nonblocking(true);
+                let gone = match stream.peek(&mut [0u8; 1]) {
+                    Ok(n) => n == 0,
+                    Err(e) => e.kind() != ErrorKind::WouldBlock,
+                };
+                let _ = stream.set_nonblocking(false);
+                if gone {
+                    return;
+                }
                 g.editor_seen = Some(Instant::now());
-                let jobs = std::mem::take(&mut g.editor_jobs);
+                let (jobs, rest): (Vec<Value>, Vec<Value>) = std::mem::take(&mut g.editor_jobs).into_iter().partition(|j| mine(j));
+                g.editor_jobs = rest;
                 drop(g);
                 return respond(stream, 200, Some(&json!({"jobs": jobs}).to_string()));
             }
@@ -251,11 +271,8 @@ fn request(port: u16, path: &str, token: &str, body: &str, timeout: Option<Durat
 
 fn send(method: &str, port: u16, path: &str, token: &str, body: &str, timeout: Option<Duration>) -> Option<(u16, String)> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut s = match timeout {
-        Some(t) => TcpStream::connect_timeout(&addr, t),
-        None => TcpStream::connect(addr),
-    }
-    .ok()?;
+    // Loopback connects finish at once while Notiq runs; when it doesn't, Windows retries the refused connect for ~2 s.
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(250)).ok()?;
     s.set_read_timeout(timeout).ok()?;
     s.set_write_timeout(timeout).ok()?;
     let head = format!(

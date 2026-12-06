@@ -337,10 +337,11 @@ pub(crate) struct Inner {
     next_id: u64,
     /// What the editor extension last reported, and when it was last heard from.
     editor: Option<Value>,
+    editor_at: Option<Instant>, // when `editor` was last posted by its window
     editor_seen: Option<Instant>,
-    /// Edits waiting for the extension, and its answers (job id → result).
+    /// Edits waiting for the extension, and its answers (job id → None while `editor_edit` waits, then the result).
     editor_jobs: Vec<Value>,
-    editor_results: HashMap<String, Result<(), String>>,
+    editor_results: HashMap<String, Option<Result<(), String>>>,
 }
 
 impl Inner {
@@ -969,18 +970,28 @@ pub fn editor_state() -> Option<Value> {
 
 /// Ask the editor to replace `find` (it must occur exactly once) with `replace` in `file`, as one undo step, and
 /// wait up to a minute for the answer. Blocks: call it from a worker thread.
-pub fn editor_edit(file: &str, find: &str, replace: &str, why: &str) -> Result<(), String> {
-    let h = hub();
-    let mut g = h.lock();
-    if !editor_live(&g) {
-        return Err("No editor is connected. Install the Notiq extension in Settings → AI.".into());
+/// `window` is the editor window the fix was proposed from (`editor_state()["window"]` at that time); with `None`
+/// the window Notiq follows now gets it.
+pub fn editor_edit(window: Option<&str>, file: &str, find: &str, replace: &str, why: &str) -> Result<(), String> {
+    hub().editor_edit(window, file, find, replace, why)
+}
+
+impl Hub {
+    fn editor_edit(&self, window: Option<&str>, file: &str, find: &str, replace: &str, why: &str) -> Result<(), String> {
+        let mut g = self.lock();
+        if !editor_live(&g) {
+            return Err("No editor is connected. Install the Notiq extension in Settings → AI.".into());
+        }
+        let id = format!("e{}", g.next_id());
+        // Only the window whose state Nova used takes the job (older extensions send no window).
+        let window = window.map(Value::from).unwrap_or_else(|| g.editor.as_ref().map_or(Value::Null, |e| e["window"].clone()));
+        g.editor_jobs.push(json!({"id": id, "kind": "edit", "file": file, "find": find, "replace": replace, "why": why, "window": window}));
+        g.editor_results.insert(id.clone(), None);
+        self.editor_cv.notify_all();
+        let (mut g, _) = self.editor_cv.wait_timeout_while(g, Duration::from_secs(60), |g| matches!(g.editor_results.get(&id), Some(None))).unwrap_or_else(|e| e.into_inner());
+        g.editor_jobs.retain(|j| j["id"] != id.as_str());
+        g.editor_results.remove(&id).flatten().unwrap_or_else(|| Err("The editor didn't answer in time. It may still make the change.".into()))
     }
-    let id = format!("e{}", g.next_id());
-    g.editor_jobs.push(json!({"id": id, "kind": "edit", "file": file, "find": find, "replace": replace, "why": why}));
-    h.editor_cv.notify_all();
-    let (mut g, _) = h.editor_cv.wait_timeout_while(g, Duration::from_secs(60), |g| !g.editor_results.contains_key(&id)).unwrap_or_else(|e| e.into_inner());
-    g.editor_jobs.retain(|j| j["id"] != id.as_str());
-    g.editor_results.remove(&id).unwrap_or_else(|| Err("The editor didn't answer in time.".into()))
 }
 
 impl Monitor {

@@ -50,7 +50,7 @@ const vscode = {
   Selection,
   Uri: { file: f => ({ scheme: 'file', fsPath: f }) },
   WorkspaceEdit: class { replace(uri, range, text) { this.op = { uri, range, text }; } },
-  env: { appName: 'Visual Studio Code' },
+  env: { appName: 'Visual Studio Code', sessionId: 'someValue.sessionId' }, // the shared placeholder when telemetry is off
   commands: { registerCommand: noop },
   languages: {
     onDidChangeDiagnostics: noop,
@@ -64,7 +64,8 @@ const vscode = {
     ],
   },
   workspace: {
-    workspaceFolders: [{ uri: { fsPath: tmp } }],
+    workspaceFolders: [{ uri: { fsPath: path.join(tmp, 'other') } }, { uri: { fsPath: tmp } }], // multi-root: the active file is in the 2nd
+    getWorkspaceFolder: uri => vscode.workspace.workspaceFolders.find(f => uri.fsPath.startsWith(f.uri.fsPath + path.sep)),
     onDidChangeWorkspaceFolders: noop,
     openTextDocument: async uri => getDoc(uri.fsPath),
     applyEdit: async e => { docs.get(e.op.uri.fsPath).replace(e.op.range, e.op.text); return true; },
@@ -76,6 +77,7 @@ const vscode = {
     createTextEditorDecorationType: () => ({ dispose() {} }),
     onDidChangeActiveTextEditor: noop,
     onDidChangeTextEditorSelection: noop,
+    onDidChangeWindowState: noop,
     showTextDocument: async doc => makeEditor(doc),
     setStatusBarMessage: text => { statusMessages.push(text); return { dispose() {} }; },
   },
@@ -89,7 +91,7 @@ const jobs = [
   { id: 'j2', kind: 'edit', file: sample, find: 'nope', replace: 'x', why: 'missing' },
   { id: 'j3', kind: 'edit', file: sample, find: 'const', replace: 'let', why: 'ambiguous' },
 ];
-const seen = { states: [], results: [], tokens: new Set(), chunked: false, polls: 0, other: [] };
+const seen = { states: [], results: [], tokens: new Set(), chunked: false, polls: 0, pollWindows: new Set(), other: [] };
 let finish;
 const finished = new Promise(r => (finish = r));
 const server = http.createServer((req, res) => {
@@ -101,7 +103,10 @@ const server = http.createServer((req, res) => {
     const reply = obj => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
     const route = `${req.method} ${req.url}`;
     if (route === 'POST /notiq-editor/state') return seen.states.push(JSON.parse(body)), reply({});
-    if (route === 'GET /notiq-editor/jobs?wait=25') return seen.polls++ === 0 ? reply({ jobs }) : undefined; // later polls hang like a real long-poll
+    if (route.startsWith('GET /notiq-editor/jobs?wait=25&w=')) {
+      seen.pollWindows.add(route.slice('GET /notiq-editor/jobs?wait=25&w='.length));
+      return seen.polls++ === 0 ? reply({ jobs }) : undefined; // later polls hang like a real long-poll
+    }
     if (route === 'POST /notiq-editor/result') {
       seen.results.push(JSON.parse(body));
       reply({});
@@ -126,8 +131,13 @@ server.listen(0, '127.0.0.1', async () => {
   assert.deepStrictEqual([...seen.tokens], ['test-token'], 'token is the trimmed hook-token file');
   assert.strictEqual(seen.chunked, false, 'bodies use Content-Length');
   assert.deepStrictEqual(seen.other, [], 'no unexpected routes');
+  const win = seen.states[0].window;
+  assert.match(win, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'the window id is made per extension host, not the shared sessionId');
+  assert.deepStrictEqual([...seen.pollWindows], [win], 'the poll carries the same window id as the state');
   assert.deepStrictEqual(seen.states[0], {
     app: 'vscode',
+    window: win,
+    focused: true,
     workspace: tmp,
     file: sample,
     language: 'javascript',

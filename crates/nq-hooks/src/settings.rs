@@ -149,8 +149,17 @@ impl Hub {
         }
         Value::Object(set)
     }
+    /// "enabled" is the user's own switch for the set, so it never makes our set look outdated.
     fn antigravity_installed(&self) -> bool {
-        read(&self.antigravity_file(), ANTIGRAVITY).is_ok_and(|c| c.get(ANTIGRAVITY_KEY) == Some(&self.antigravity_entry()))
+        let without_enabled = |v: &Value| {
+            let mut v = v.clone();
+            if let Some(o) = v.as_object_mut() {
+                o.shift_remove("enabled");
+            }
+            v
+        };
+        read(&self.antigravity_file(), ANTIGRAVITY)
+            .is_ok_and(|c| c.get(ANTIGRAVITY_KEY).is_some_and(|s| without_enabled(s) == without_enabled(&self.antigravity_entry())))
     }
 
     pub(crate) fn is_installed(&self, agent: Agent) -> bool {
@@ -214,7 +223,11 @@ impl Hub {
             }
             Agent::Antigravity => {
                 let mut c = read(&self.antigravity_file(), ANTIGRAVITY)?;
-                c.insert(ANTIGRAVITY_KEY.into(), self.antigravity_entry());
+                let mut entry = self.antigravity_entry();
+                if let Some(on) = c.get(ANTIGRAVITY_KEY).and_then(|s| s.get("enabled")) {
+                    entry["enabled"] = on.clone(); // keep the user's on/off choice
+                }
+                c.insert(ANTIGRAVITY_KEY.into(), entry);
                 write(&self.antigravity_file(), &c, ANTIGRAVITY)?;
             }
         }

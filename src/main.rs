@@ -75,8 +75,8 @@ struct App {
     // chat
     chat: Vec<nq_buddy::ChatMsg>,
     chat_ctx: Option<ChatCtx>,
-    fix: Option<(String, Vec<nq_buddy::Edit>)>,
-    word_fix: Option<Vec<nq_word::WordFix>>,
+    fix: Option<(String, Vec<nq_buddy::Edit>, Option<String>)>, // (project dir, edits, editor window it came from)
+    word_fix: Option<(String, Vec<nq_word::WordFix>)>, // (FullName of the checked document, its fixes)
     carrying: bool,
     // message popup, mirror, greeting
     toast_until: f32,
@@ -646,6 +646,7 @@ fn frame(c: &Ctx) {
         let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 != 0;
         if !down {
             c.app.borrow_mut().carrying = false;
+            carry_overlay(c, cx, cy, scale); // closes the carry picture so buddy_drop's screenshot doesn't show it
             if !inside {
                 buddy_drop(c, cx, cy);
             }
@@ -734,7 +735,11 @@ fn update_region(c: &Ctx) {
         rects.push((0, 0, 1, 1, 0));
     }
     if c.app.borrow().confetti_at.is_some() {
-        rects.push((0, 0, (PANEL_W * s) as i32, (320.0 * s) as i32, 0));
+        // just the pieces (as drawn this frame), so the rest of the window stays click-through while confetti falls
+        use slint::Model;
+        for p in st.get_confetti().iter() {
+            rects.push((((p.x - 1.0) * s) as i32, ((p.y - 1.0) * s) as i32, ((p.w + 2.0) * s).ceil() as i32, ((p.h + 2.0) * s).ceil() as i32, 0));
+        }
     }
     let mut a = c.app.borrow_mut();
     if a.region != rects {
@@ -1141,10 +1146,10 @@ fn on_music(c: &Ctx, s: nq_spotify::SpotifyState) {
         st.set_music_has_cover(false);
     }
     st.set_music_error(ss(""));
-    let was = c.app.borrow().music.is_playing;
+    let playing = s.is_playing;
     c.app.borrow_mut().music = s;
-    let playing = c.app.borrow().music.is_playing;
-    if was != playing {
+    // compare with the timer, not the old state: music_control's optimistic toggle already flipped is_playing
+    if c.bars_timer.running() != playing {
         if playing {
             c.bars_timer.start(slint::TimerMode::Repeated, Duration::from_millis(160), || bars_tick(&ctx()));
         } else {
@@ -1336,11 +1341,12 @@ fn chat_send(c: &Ctx, text: String) {
     let history: Vec<nq_buddy::ChatMsg> = c.app.borrow().chat.iter().rev().skip(1).take(10).rev().cloned().collect();
     // nothing dropped on: the editor you're working in is the context
     let cctx = c.app.borrow().chat_ctx.clone().or_else(editor_ctx);
+    let window = nq_hooks::editor_state().and_then(|e| e["window"].as_str().map(String::from)); // a fix goes back to this window
     let wants_fix = {
         let l = text.to_lowercase();
         l.starts_with("fix") || l.contains("fix it") || l.contains("fix this")
     };
-    let project = project_dir(c).or_else(|| cctx.as_ref().and_then(|x| x.project.clone()));
+    let project = cctx.as_ref().and_then(|x| x.project.clone()).or_else(|| project_dir(c)); // the context's own project first
     std::thread::spawn(move || {
         let ctx = cctx.map(|x| nq_buddy::Context { app: x.app, title: x.title, picture: x.picture, project: x.project });
         if wants_fix {
@@ -1350,7 +1356,10 @@ fn chat_send(c: &Ctx, text: String) {
                         let files: Vec<String> = edits.iter().map(|e| e.file.clone()).collect();
                         let msg = format!("{why}\n\nI'd change: {}. Shall I do it?", files.join(", "));
                         return ui_do(move |c| {
-                            c.app.borrow_mut().fix = Some((dir, edits));
+                            let mut a = c.app.borrow_mut();
+                            a.fix = Some((dir, edits, window));
+                            a.word_fix = None; // one kind of pending fix at a time
+                            drop(a);
                             nova_says(c, msg);
                         });
                     }
@@ -1383,6 +1392,7 @@ fn buddy_drop(c: &Ctx, x: i32, y: i32) {
         if info.process == "winword" {
             return ui_do(word_check);
         }
+        let _ = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }; // wait for a frame drawn without the carry picture
         let pic = nq_buddy::screenshot(&info);
         ui_do(move |c| {
             c.app.borrow_mut().chat_ctx = Some(ChatCtx { app: info.app.clone(), title: info.title.clone(), picture: pic, project: None });
@@ -1479,6 +1489,7 @@ fn sync_settings(c: &Ctx) {
         cfg.set_gemini_model(ss(api_model(Provider::Gemini)));
     }
     cfg.set_editor_status(ss(match nq_hooks::editor_state() {
+        _ if EDITOR_INSTALLING.load(std::sync::atomic::Ordering::Relaxed) => "Installing…".to_string(),
         Some(e) => format!("Connected to {}. {} sees the file you're in and applies fixes you approve, with undo.", if e["app"].as_str().unwrap_or("").contains("antigravity") { "Antigravity" } else { "VS Code" }, p.name),
         None => format!("Lets {} see the file you're working on and apply fixes you approve, with undo.", p.name),
     }));
@@ -1599,15 +1610,21 @@ fn set_pref_str(c: &Ctx, key: &str, v: &str) {
             };
             c.settings.global::<Cfg>().set_key_status(ss(msg));
         }
-        k if k.starts_with("apiKey:") || k.starts_with("model:") => {
+        k if k.starts_with("apiKey:") || k.starts_with("apiKeyRemove:") || k.starts_with("model:") => {
             let (kind, id) = k.split_once(':').unwrap_or_default();
             let Some(prov) = nq_buddy::Provider::from_id(id) else { return };
             let msg = if kind == "model" {
                 nq_buddy::set_api_model(prov, v.trim());
                 format!("{} will use {}.", prov.label(), nq_buddy::api_model(prov))
+            } else if kind == "apiKeyRemove" {
+                match nq_buddy::api::set_key(prov, "") {
+                    Ok(()) => format!("{} key removed.", prov.label()),
+                    Err(e) => e,
+                }
+            } else if v.trim().is_empty() {
+                return; // only Remove deletes a key
             } else {
                 match nq_buddy::api::set_key(prov, v) {
-                    Ok(()) if v.trim().is_empty() => format!("{} key removed.", prov.label()),
                     Ok(()) => {
                         nq_buddy::set_preferred_ai(nq_buddy::Ai::Api(prov)); // you just added it: use it
                         format!("{} key saved. {} now answers with {}.", prov.label(), c.app.borrow().prefs.name, prov.label())
@@ -1685,11 +1702,14 @@ fn settings_action(c: &Ctx, action: &str) {
     let t = now(c);
     match action {
         "editor:install" => {
-            c.settings.global::<Cfg>().set_editor_status(ss("Installing…"));
-            std::thread::spawn(|| {
-                let msg = install_editor_extension();
-                ui_do(move |c| c.settings.global::<Cfg>().set_editor_status(ss(msg)));
-            });
+            // one install at a time (they share the temp file); sync_settings shows "Installing…" meanwhile
+            if !EDITOR_INSTALLING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                std::thread::spawn(|| {
+                    let msg = install_editor_extension();
+                    EDITOR_INSTALLING.store(false, std::sync::atomic::Ordering::Relaxed);
+                    ui_do(move |c| c.settings.global::<Cfg>().set_editor_status(ss(msg)));
+                });
+            }
         }
         a if a.ends_with(":install") || a.ends_with(":uninstall") => {
             let (key, what) = a.split_once(':').unwrap_or_default();
@@ -1718,6 +1738,7 @@ fn settings_action(c: &Ctx, action: &str) {
         "reset" => {
             c.app.borrow_mut().prefs.reset();
             c.app.borrow().prefs.save();
+            messages_sync(&c.app.borrow().prefs);
         }
         "test:hello" => c.app.borrow_mut().hello_at = Some(t),
         "test:bye" => {
@@ -2099,39 +2120,45 @@ fn wire(c: &Rc<Ctx>) {
             a.chat.clear();
             a.chat_ctx = None;
             a.fix = None;
+            a.word_fix = None;
         }
         push_chat(&c);
     });
     st.on_fix_apply(|| {
         let c = ctx();
         let word = c.app.borrow_mut().word_fix.take();
-        if let Some(fixes) = word {
+        if let Some((doc, fixes)) = word {
             push_chat(&c);
             nova_says(&c, "Fixing it in Word…".into());
             c.ui.global::<St>().set_chat_busy(true);
             std::thread::spawn(move || {
-                let r = nq_word::apply_fixes(&fixes);
+                let r = nq_word::apply_fixes(&doc, &fixes);
                 ui_do(move |c| {
                     let msg = match r {
                         Ok((done, all)) => {
                             chime(c, "fix");
                             format!("Done: {done} of {all} fixed, as tracked changes so you can review them in Word.")
                         }
-                        Err(e) => e,
+                        Err(e) => {
+                            if e.ends_with(nq_word::NOT_ACTIVE) {
+                                c.app.borrow_mut().word_fix = Some((doc, fixes)); // nothing changed: Apply stays for when you switch back
+                            }
+                            e
+                        }
                     };
                     nova_says(c, msg);
                 });
             });
             return;
         }
-        let Some((dir, edits)) = c.app.borrow_mut().fix.take() else { return };
+        let Some((dir, edits, window)) = c.app.borrow_mut().fix.take() else { return };
         push_chat(&c);
         nova_says(&c, "On it! Watch the file…".into());
         c.ui.global::<St>().set_chat_busy(true);
         std::thread::spawn(move || {
             // with the editor extension connected the change lands in the editor (one undo step per change)
             let editor = nq_hooks::editor_state().is_some();
-            let r = if editor { editor_apply(&dir, &edits) } else { nq_buddy::apply_fix(&dir, &edits, |_| {}) };
+            let r = if editor { editor_apply(&dir, &edits, window.as_deref()) } else { nq_buddy::apply_fix(&dir, &edits, |_| {}) };
             ui_do(move |c| {
                 let msg = match r {
                     Ok(()) if editor => {
@@ -2292,29 +2319,33 @@ fn greet(c: &Ctx) {
 // ---------------------------------------------------------------- message popups
 
 static MSG_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static MSG_THREAD: std::sync::Once = std::sync::Once::new();
+static MSG_THREAD: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
 
-/// The poll thread starts the first time a source is switched on; while all are off it holds nothing open.
+/// The poll thread starts the first time a source is switched on; while all are off it holds nothing open and is parked.
 fn messages_sync(p: &Prefs) {
     let on = p.msg_whatsapp || p.msg_instagram || p.msg_email || p.msg_chat;
     MSG_ON.store(on, std::sync::atomic::Ordering::Relaxed);
     if on {
-        MSG_THREAD.call_once(|| {
-            std::thread::spawn(|| {
-                let mut w: Option<nq_notify::Watcher> = None;
-                loop {
-                    std::thread::sleep(Duration::from_secs(2)); // toasts are deleted when dismissed: poll often (an idle poll is two file stats)
-                    if !MSG_ON.load(std::sync::atomic::Ordering::Relaxed) {
-                        w = None;
-                        continue;
+        MSG_THREAD
+            .get_or_init(|| {
+                std::thread::spawn(|| {
+                    let mut w: Option<nq_notify::Watcher> = None;
+                    loop {
+                        std::thread::sleep(Duration::from_secs(2)); // toasts are deleted when dismissed: poll often (an idle poll is two file stats)
+                        while !MSG_ON.load(std::sync::atomic::Ordering::Relaxed) {
+                            w = None;
+                            std::thread::park(); // no wake-ups until messages_sync switches a source back on
+                        }
+                        let watcher = w.get_or_insert_with(nq_notify::Watcher::new);
+                        for t in watcher.poll().unwrap_or_default() {
+                            ui_do(move |c| on_toast(c, t));
+                        }
                     }
-                    let watcher = w.get_or_insert_with(nq_notify::Watcher::new);
-                    for t in watcher.poll().unwrap_or_default() {
-                        ui_do(move |c| on_toast(c, t));
-                    }
-                }
-            });
-        });
+                })
+                .thread()
+                .clone()
+            })
+            .unpark();
     }
 }
 
@@ -2377,18 +2408,11 @@ fn mirror_sync(c: &Ctx) {
     }
 }
 
-fn on_mirror_frame(c: &Ctx, w: u32, h: u32, mut rgba: Vec<u8>) {
+fn on_mirror_frame(c: &Ctx, w: u32, h: u32, rgba: Vec<u8>) {
     if c.app.borrow().camera.is_none() || rgba.len() != (w * h * 4) as usize {
         return; // a frame that was already on its way when the camera stopped
     }
-    let n = w as usize;
-    for row in rgba.chunks_exact_mut(n * 4) {
-        for i in 0..n / 2 {
-            for k in 0..4 {
-                row.swap(i * 4 + k, (n - 1 - i) * 4 + k); // a mirror shows you flipped
-            }
-        }
-    }
+    // nq_camera already mirrors each frame
     let st = c.ui.global::<St>();
     st.set_mirror(slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&rgba, w, h)));
     st.set_mirror_live(true);
@@ -2412,15 +2436,16 @@ fn word_check(c: &Ctx) {
     std::thread::spawn(|| {
         let res = nq_word::read_active(12_000).and_then(|doc| {
             let reply = nq_buddy::ask_with(nq_word::FIX_RULES, &nq_word::fix_prompt(&doc))?;
-            Ok((doc.name, nq_word::parse_fixes(&reply)))
+            Ok((doc.name, doc.full_name, nq_word::parse_fixes(&reply)))
         });
         ui_do(move |c| match res {
-            Ok((name, fixes)) if fixes.is_empty() => nova_says(c, format!("I read {name} and found no spelling or grammar mistakes.")),
-            Ok((name, fixes)) => {
+            Ok((name, _, None)) => nova_says(c, format!("The check of {name} failed. Please try again.")),
+            Ok((name, _, Some(fixes))) if fixes.is_empty() => nova_says(c, format!("I read {name} and found no spelling or grammar mistakes.")),
+            Ok((name, full_name, Some(fixes))) => {
                 let list: Vec<String> = fixes.iter().take(5).map(|f| format!("- {} → {}", f.find, f.replace)).collect();
                 let more = if fixes.len() > 5 { format!("\n…and {} more.", fixes.len() - 5) } else { String::new() };
                 let msg = format!("I found {} fix(es) in {name}:\n{}{more}\n\nShall I apply them? They show up as tracked changes.", fixes.len(), list.join("\n"));
-                c.app.borrow_mut().word_fix = Some(fixes);
+                c.app.borrow_mut().word_fix = Some((full_name, fixes));
                 nova_says(c, msg);
             }
             Err(e) => nova_says(c, e),
@@ -2429,13 +2454,15 @@ fn word_check(c: &Ctx) {
 }
 
 /// Apply a proposed fix through the editor extension (each change is one undo step there).
-fn editor_apply(dir: &str, edits: &[nq_buddy::Edit]) -> Result<(), String> {
+fn editor_apply(dir: &str, edits: &[nq_buddy::Edit], window: Option<&str>) -> Result<(), String> {
     for e in edits {
         let file = std::path::Path::new(dir).join(&e.file);
-        nq_hooks::editor_edit(&file.display().to_string(), &e.find, &e.replace, "Nova's fix")?;
+        nq_hooks::editor_edit(window, &file.display().to_string(), &e.find, &e.replace, "Nova's fix")?;
     }
     Ok(())
 }
+
+static EDITOR_INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Write the bundled extension to a temp file and hand it to each editor CLI that's installed.
 fn install_editor_extension() -> String {
@@ -2543,6 +2570,7 @@ fn main() {
     wire(&c);
     sync_settings(&c);
     messages_sync(&c.app.borrow().prefs);
+    win::first_name_init();
     c.ui.global::<St>().set_note(ss(nq_extras::note_get()));
     c.ui.global::<St>().set_focus_chosen_min((c.app.borrow().prefs.focus_sec / 60) as i32);
     push_files(&c, nq_extras::tray_get());

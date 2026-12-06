@@ -183,22 +183,27 @@ component KeyRow inherits VerticalLayout {
             width: 170px;
             secret: true;
             placeholder: root.has-key ? "Saved. Paste to replace" : "Paste your API key";
+            // Only Remove deletes a key: an empty Save/Enter does nothing.
             accepted(t) => {
-                Cfg.set-str("apiKey:" + root.id, t);
-                self.text = "";
+                if t != "" {
+                    Cfg.set-str("apiKey:" + root.id, t);
+                    self.text = "";
+                }
             }
         }
         Btn {
             text: "Save";
             clicked => {
-                Cfg.set-str("apiKey:" + root.id, k.text);
-                k.text = "";
+                if k.text != "" {
+                    Cfg.set-str("apiKey:" + root.id, k.text);
+                    k.text = "";
+                }
             }
         }
         if root.has-key: Btn {
             text: "Remove";
             fg: #ff6961;
-            clicked => { Cfg.set-str("apiKey:" + root.id, ""); }
+            clicked => { Cfg.set-str("apiKeyRemove:" + root.id, ""); }
         }
     }
     if root.has-key: Row {

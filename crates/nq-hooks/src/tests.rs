@@ -391,6 +391,16 @@ fn antigravity_hooks_install_translate_and_never_hold() {
     assert_eq!(c["notiq"]["Stop"][0]["command"], hub.antigravity_command().as_str());
     assert!(!std::fs::read(&file).unwrap().starts_with(&[0xef, 0xbb, 0xbf])); // no BOM
     assert!(hub.is_installed(Agent::Antigravity));
+    // the user switched the set off: an upgrade (older exe path) rewrites it but keeps it off
+    let mut c = read_json(&file);
+    c["notiq"]["enabled"] = false.into();
+    c["notiq"]["Stop"][0]["command"] = r#""C:\old\Notiq.exe" notiq-antigravity x"#.into();
+    std::fs::write(&file, c.to_string()).unwrap();
+    assert!(!hub.is_installed(Agent::Antigravity));
+    hub.upgrade();
+    let c = read_json(&file);
+    assert_eq!((c["notiq"]["enabled"].as_bool(), c["notiq"]["Stop"][0]["command"].as_str()), (Some(false), Some(hub.antigravity_command().as_str())));
+    assert!(hub.is_installed(Agent::Antigravity));
 
     let tool = json!({"hookEventName": "PreToolUse", "conversationId": "a1", "workspacePaths": ["C:/code/shop"],
         "toolCall": {"id": "t", "name": "write_to_file", "args": {"TargetFile": "C:/code/shop/app.rs", "CodeContent": "x"}}});
@@ -424,26 +434,66 @@ fn editor_extension_state_jobs_and_results() {
     let port = hub.start_server(0).unwrap();
     let tok = hub.token.clone();
     assert_eq!(post(port, "/notiq-editor/state", "wrong", &json!({})).0, 403);
-    assert_eq!(post(port, "/notiq-editor/state", &tok, &json!({"app": "vscode", "file": "C:/a.rs", "line": 3})), (200, "{}".into()));
+    assert_eq!(post(port, "/notiq-editor/state", &tok, &json!({"app": "vscode", "file": "C:/a.rs", "line": 3, "window": "A"})), (200, "{}".into()));
     assert_eq!(hub.lock().editor.as_ref().unwrap()["line"], 3);
-    // a GET long-poll picks up the queued job; the result wakes the waiting edit
-    let poller = {
-        let tok = tok.clone();
-        std::thread::spawn(move || server::test_client::get(port, "/notiq-editor/jobs?wait=5", &tok))
+    // a background window doesn't replace the window you were in last; that window keeps updating while unfocused
+    let state = |w: &str, focused: bool, line: u32| post(port, "/notiq-editor/state", &tok, &json!({"app": "vscode", "file": "C:/a.rs", "line": line, "window": w, "focused": focused}));
+    state("B", false, 9);
+    assert_eq!(hub.lock().editor.as_ref().unwrap()["window"], "A");
+    state("A", false, 4);
+    assert_eq!(hub.lock().editor.as_ref().unwrap()["line"], 4);
+    state("B", true, 9);
+    assert_eq!(hub.lock().editor.as_ref().unwrap()["window"], "B");
+    state("A", true, 3);
+    assert_eq!(hub.lock().editor.as_ref().unwrap()["window"], "A");
+    let poll = |query: &str| {
+        let (tok, path) = (tok.clone(), format!("/notiq-editor/jobs?{query}"));
+        std::thread::spawn(move || server::test_client::get(port, &path, &tok))
     };
-    let job = {
-        let mut g = hub.lock();
-        let id = format!("e{}", g.next_id());
-        g.editor_jobs.push(json!({"id": id, "kind": "edit", "file": "C:/a.rs", "find": "a", "replace": "b", "why": "typo"}));
-        hub.editor_cv.notify_all();
-        id
+    let edit = || {
+        let hub = hub.clone();
+        std::thread::spawn(move || hub.editor_edit(None, "C:/a.rs", "a", "b", "typo"))
     };
-    let (code, body) = poller.join().unwrap();
-    let jobs: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!((code, jobs["jobs"][0]["id"].as_str()), (200, Some(job.as_str())));
-    assert_eq!(server::test_client::get(port, "/notiq-editor/jobs?wait=0", &tok), (200, r#"{"jobs":[]}"#.into()));
-    post(port, "/notiq-editor/result", &tok, &json!({"id": job, "ok": false, "error": "The text to change wasn't found exactly once."}));
-    assert_eq!(hub.lock().editor_results[&job], Err("The text to change wasn't found exactly once.".into()));
+    let jobs = |(code, body): (u16, String)| {
+        assert_eq!(code, 200);
+        serde_json::from_str::<Value>(&body).unwrap()["jobs"].as_array().unwrap().clone()
+    };
+
+    // A poll that went away (Reload Window) is woken by the edit but leaves the job queued.
+    let mut orphan = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(orphan, "GET /notiq-editor/jobs?wait=5&w=A HTTP/1.1\r\nX-Notiq-Token: {tok}\r\nContent-Length: 0\r\n\r\n").unwrap();
+    drop(orphan);
+    std::thread::sleep(Duration::from_millis(100));
+    let waiting = edit();
+    std::thread::sleep(Duration::from_millis(100));
+    // Two windows poll: the edit goes only to A, whose state Nova used; B times out empty. The result wakes the edit.
+    let (a, b) = (poll("wait=5&w=A"), poll("wait=1&w=B"));
+    let got = jobs(a.join().unwrap());
+    assert_eq!((got.len(), got[0]["window"].as_str(), got[0]["find"].as_str()), (1, Some("A"), Some("a")));
+    assert!(jobs(b.join().unwrap()).is_empty());
+    post(port, "/notiq-editor/result", &tok, &json!({"id": got[0]["id"], "ok": false, "error": "The text to change wasn't found exactly once."}));
+    assert_eq!(waiting.join().unwrap(), Err("The text to change wasn't found exactly once.".into()));
+    // a late answer is dropped, not stored forever
+    post(port, "/notiq-editor/result", &tok, &json!({"id": got[0]["id"], "ok": true}));
+    assert!(hub.lock().editor_results.is_empty());
+
+    // A fix proposed from window B goes back to B, even though Notiq follows A now.
+    let b = poll("wait=5&w=B");
+    let hub2 = hub.clone();
+    let waiting = std::thread::spawn(move || hub2.editor_edit(Some("B"), "C:/b.rs", "x", "y", "typo"));
+    let got = jobs(b.join().unwrap());
+    assert_eq!((got.len(), got[0]["window"].as_str()), (1, Some("B")));
+    post(port, "/notiq-editor/result", &tok, &json!({"id": got[0]["id"], "ok": true}));
+    assert_eq!(waiting.join().unwrap(), Ok(()));
+
+    // An older extension polls without a window id and still gets the job.
+    let old = poll("wait=5");
+    let waiting = edit();
+    let got = jobs(old.join().unwrap());
+    assert_eq!(got.len(), 1);
+    post(port, "/notiq-editor/result", &tok, &json!({"id": got[0]["id"], "ok": true}));
+    assert_eq!(waiting.join().unwrap(), Ok(()));
+    assert!(jobs(server::test_client::get(port, "/notiq-editor/jobs?wait=0", &tok)).is_empty());
     assert_eq!(server::test_client::get(port, "/notiq-hook", &tok).0, 403); // GET only for the long-poll
 }
 

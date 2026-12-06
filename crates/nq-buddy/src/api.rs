@@ -53,8 +53,12 @@ pub fn set_key(p: Provider, key: &str) -> Result<(), String> {
         nq_common::delete_secret(&p.secret());
         return Ok(());
     }
-    if key.len() < 20 || key.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if key.len() < 20 {
         return Err("That doesn't look like an API key.".into());
+    }
+    // HTTP headers carry only visible ASCII; a pasted zero-width space or BOM would fail every request
+    if !key.chars().all(|c| c.is_ascii_graphic()) {
+        return Err("The key has a hidden or invalid character. Copy it again.".into());
     }
     nq_common::save_secret(&p.secret(), key).map_err(|e| format!("Couldn't save the key: {e}"))
 }
@@ -88,28 +92,37 @@ fn post(url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value, St
     }
     let mut resp = req.send_json(body).map_err(|e| format!("Couldn't reach the AI service: {e}"))?;
     let status = resp.status().as_u16();
-    let v: Value = resp.body_mut().read_json().map_err(|_| format!("The AI service sent an unreadable answer ({status})."))?;
+    let v = resp.body_mut().read_json::<Value>();
+    // a proxy's HTML/text error page still gets the status-based message
     if status >= 400 {
-        return Err(error_of(&v, status));
+        return Err(error_of(v.as_ref().unwrap_or(&Value::Null), status));
     }
-    Ok(v)
+    v.map_err(|_| format!("The AI service sent an unreadable answer ({status})."))
 }
 
+const CUT_OFF: &str = "The answer was cut off. Try a shorter question.";
+
 /// Text of an OpenAI Responses answer: output[] message items → output_text parts.
-fn openai_text(v: &Value) -> String {
+fn openai_text(v: &Value) -> Result<String, String> {
+    if v["status"] == "incomplete" && v["incomplete_details"]["reason"] == "max_output_tokens" {
+        return Err(CUT_OFF.into());
+    }
     let mut out = String::new();
     for item in v["output"].as_array().into_iter().flatten().filter(|i| i["type"] == "message") {
         for part in item["content"].as_array().into_iter().flatten().filter(|p| p["type"] == "output_text") {
             out.push_str(part["text"].as_str().unwrap_or(""));
         }
     }
-    out
+    Ok(out)
 }
 
 /// Text of an Anthropic Messages answer (thinking blocks are skipped).
 fn claude_text(v: &Value) -> Result<String, String> {
     if v["stop_reason"] == "refusal" {
         return Err("Claude declined to answer that.".into());
+    }
+    if v["stop_reason"] == "max_tokens" {
+        return Err(CUT_OFF.into());
     }
     Ok(v["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join(""))
 }
@@ -119,6 +132,9 @@ fn gemini_text(v: &Value) -> Result<String, String> {
     if let Some(r) = v["promptFeedback"]["blockReason"].as_str() {
         return Err(format!("Gemini blocked that question ({r})."));
     }
+    if v["candidates"][0]["finishReason"] == "MAX_TOKENS" {
+        return Err(CUT_OFF.into());
+    }
     let parts = v["candidates"][0]["content"]["parts"].as_array().cloned().unwrap_or_default();
     Ok(parts.iter().filter(|p| p["thought"] != true).filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(""))
 }
@@ -126,6 +142,13 @@ fn gemini_text(v: &Value) -> Result<String, String> {
 /// Server-side refusal fallback ("default" routing) exists only on the newest Claude models.
 fn claude_has_fallbacks(model: &str) -> bool {
     ["claude-opus-5", "claude-fable-5", "claude-sonnet-5-5", "claude-mythos-5"].iter().any(|p| model.starts_with(p))
+}
+
+/// `output_config.effort` is rejected by Haiku 4.5, Sonnet 4.5 and older models.
+fn claude_takes_effort(model: &str) -> bool {
+    !["claude-3", "claude-haiku-4", "claude-sonnet-4-5", "claude-sonnet-4-0", "claude-sonnet-4-2", "claude-opus-4-0", "claude-opus-4-1", "claude-opus-4-2"]
+        .iter()
+        .any(|p| model.starts_with(p))
 }
 
 /// One question (with optional PNG screenshots) to the chosen provider.
@@ -137,13 +160,16 @@ pub fn ask(p: Provider, model: &str, instructions: &str, prompt: &str, images: &
         Provider::ChatGpt => {
             let mut content = vec![json!({ "type": "input_text", "text": prompt })];
             content.extend(pics.iter().map(|b| json!({ "type": "input_image", "image_url": format!("data:image/png;base64,{b}") })));
-            let body = json!({ "model": model, "instructions": instructions, "input": [{ "role": "user", "content": content }], "max_output_tokens": 4000, "store": false });
-            openai_text(&post("https://api.openai.com/v1/responses", &[("Authorization", format!("Bearer {key}"))], &body)?)
+            let body = json!({ "model": model, "instructions": instructions, "input": [{ "role": "user", "content": content }], "max_output_tokens": 16000, "store": false });
+            openai_text(&post("https://api.openai.com/v1/responses", &[("Authorization", format!("Bearer {key}"))], &body)?)?
         }
         Provider::Claude => {
             let mut content: Vec<Value> = pics.iter().map(|b| json!({ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": b } })).collect();
             content.push(json!({ "type": "text", "text": prompt }));
-            let mut body = json!({ "model": model, "max_tokens": 16000, "system": instructions, "output_config": { "effort": "low" }, "messages": [{ "role": "user", "content": content }] });
+            let mut body = json!({ "model": model, "max_tokens": 16000, "system": instructions, "messages": [{ "role": "user", "content": content }] });
+            if claude_takes_effort(model) {
+                body["output_config"] = json!({ "effort": "low" });
+            }
             let mut headers = vec![("x-api-key", key.clone()), ("anthropic-version", "2026-10-21".to_string())];
             if claude_has_fallbacks(model) {
                 body["fallbacks"] = json!("default");
@@ -154,7 +180,7 @@ pub fn ask(p: Provider, model: &str, instructions: &str, prompt: &str, images: &
         Provider::Gemini => {
             let mut parts = vec![json!({ "text": prompt })];
             parts.extend(pics.iter().map(|b| json!({ "inlineData": { "mimeType": "image/png", "data": b } })));
-            let body = json!({ "systemInstruction": { "parts": [{ "text": instructions }] }, "contents": [{ "role": "user", "parts": parts }], "generationConfig": { "maxOutputTokens": 4000 } });
+            let body = json!({ "systemInstruction": { "parts": [{ "text": instructions }] }, "contents": [{ "role": "user", "parts": parts }], "generationConfig": { "maxOutputTokens": 16000 } });
             let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent");
             gemini_text(&post(&url, &[("x-goog-api-key", key.clone())], &body)?)?
         }
@@ -182,7 +208,7 @@ mod tests {
     #[test]
     fn parses_answers() {
         let o = json!({ "output": [{ "type": "reasoning" }, { "type": "message", "content": [{ "type": "output_text", "text": "Hi" }, { "type": "output_text", "text": " there" }] }] });
-        assert_eq!(openai_text(&o), "Hi there");
+        assert_eq!(openai_text(&o).unwrap(), "Hi there");
         let c = json!({ "stop_reason": "end_turn", "content": [{ "type": "thinking", "thinking": "" }, { "type": "text", "text": "Yes." }] });
         assert_eq!(claude_text(&c).unwrap(), "Yes.");
         assert!(claude_text(&json!({ "stop_reason": "refusal", "content": [] })).is_err());
@@ -191,8 +217,33 @@ mod tests {
         assert!(gemini_text(&json!({ "promptFeedback": { "blockReason": "SAFETY" } })).is_err());
     }
     #[test]
+    fn cut_off_answers_are_errors() {
+        let o = json!({ "status": "incomplete", "incomplete_details": { "reason": "max_output_tokens" }, "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "{\"fixes\":[" }] }] });
+        assert_eq!(openai_text(&o), Err(CUT_OFF.to_string()));
+        assert_eq!(claude_text(&json!({ "stop_reason": "max_tokens", "content": [{ "type": "text", "text": "Half" }] })), Err(CUT_OFF.to_string()));
+        assert_eq!(gemini_text(&json!({ "candidates": [{ "finishReason": "MAX_TOKENS", "content": { "parts": [{ "text": "Half" }] } }] })), Err(CUT_OFF.to_string()));
+        assert!(gemini_text(&json!({ "candidates": [{ "finishReason": "STOP", "content": { "parts": [{ "text": "Done" }] } }] })).is_ok());
+    }
+    #[test]
+    fn effort_only_for_models_that_take_it() {
+        for m in ["claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-sonnet-4-5", "claude-sonnet-4-0", "claude-sonnet-4-20250514", "claude-opus-4-1", "claude-opus-4-20250514", "claude-3-7-sonnet-latest"] {
+            assert!(!claude_takes_effort(m), "{m}");
+        }
+        for m in ["claude-opus-5-5", "claude-opus-4-5", "claude-sonnet-4-6", "claude-haiku-5-5"] {
+            assert!(claude_takes_effort(m), "{m}");
+        }
+    }
+    #[test]
+    fn keys_must_be_visible_ascii() {
+        assert!(set_key(Provider::Claude, "short").unwrap_err().contains("doesn't look"));
+        assert!(set_key(Provider::Claude, "sk-ant-abcdefghijklmnopqrstuvwxyz\u{feff}").unwrap_err().contains("hidden"));
+        assert!(set_key(Provider::Claude, "sk-ant-abc\u{200b}defghijklmnopqrstuvwxyz").unwrap_err().contains("hidden"));
+        assert!(set_key(Provider::Claude, "sk-ant-abc defghijklmnopqrstuvwxyz").unwrap_err().contains("hidden"));
+    }
+    #[test]
     fn errors_are_friendly() {
         assert!(error_of(&json!({}), 401).contains("rejected"));
+        assert!(error_of(&Value::Null, 429).contains("Rate limit")); // non-JSON error body
         assert!(error_of(&json!({ "error": { "message": "bad model" } }), 400).contains("bad model"));
         assert!(claude_has_fallbacks("claude-opus-5-5") && !claude_has_fallbacks("claude-haiku-5-5"));
         assert_eq!(Provider::from_id("gemini"), Some(Provider::Gemini));

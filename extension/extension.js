@@ -11,6 +11,9 @@ const DIR = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 
 // hook-token is the agreed name; claude-code-hook-token is what earlier Notiq builds write.
 const TOKEN_FILES = ['hook-token', 'claude-code-hook-token'];
 const NOT_FOUND = "The text to change wasn't found exactly once.";
+// One id per window (each window runs its own extension host): Notiq hands an edit only to the window it was
+// proposed from. Made here because vscode.env.sessionId is one shared placeholder when telemetry is off.
+const WINDOW = require('crypto').randomUUID();
 
 let item, highlight, connected;
 let polling = false, disposed = false;
@@ -83,9 +86,12 @@ function state() {
   const ed = vscode.window.activeTextEditor;
   const doc = ed && ed.document;
   const folders = vscode.workspace.workspaceFolders;
+  const wf = doc && vscode.workspace.getWorkspaceFolder(doc.uri); // multi-root: the active file's folder
   return {
     app: appName(),
-    workspace: folders && folders.length ? folders[0].uri.fsPath : '',
+    window: WINDOW,
+    focused: vscode.window.state.focused, // Notiq keeps the state of the window you were in last
+    workspace: wf ? wf.uri.fsPath : folders && folders.length ? folders[0].uri.fsPath : '',
     file: doc && doc.uri.scheme === 'file' ? doc.uri.fsPath : '',
     language: doc ? doc.languageId : '',
     line: ed ? ed.selection.active.line + 1 : 0,
@@ -94,6 +100,8 @@ function state() {
   };
 }
 
+// Every window posts; Notiq only lets a background window replace the state of the window you were in last
+// once that window has gone quiet (closed).
 function sendState() {
   clearTimeout(stateTimer);
   if (disposed) return;
@@ -117,7 +125,7 @@ async function poll() {
   const started = Date.now();
   let next = retry, delay = 10000;
   try {
-    const { jobs } = await request('GET', '/notiq-editor/jobs?wait=25', null, 35000);
+    const { jobs } = await request('GET', '/notiq-editor/jobs?wait=25&w=' + WINDOW, null, 35000);
     setConnected(true);
     for (const job of Array.isArray(jobs) ? jobs : []) await runJob(job);
     next = poll;
@@ -158,11 +166,12 @@ async function applyEdit({ file, find, replace }) {
   const range = new vscode.Range(doc.positionAt(at), doc.positionAt(at + from.length));
   editor.selection = new vscode.Selection(range.start, range.end);
   editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  const wasDirty = doc.isDirty; // your own unsaved changes stay unsaved: save only a file that was clean
   const edit = new vscode.WorkspaceEdit();
   edit.replace(doc.uri, range, to);
   if (!(await vscode.workspace.applyEdit(edit))) throw new Error("The editor didn't accept the change.");
   flash(editor, new vscode.Range(range.start, doc.positionAt(at + to.length)));
-  if (!(await doc.save())) throw new Error('The change was made but the file could not be saved.');
+  if (!wasDirty && !(await doc.save())) throw new Error('The change was made but the file could not be saved.');
 }
 
 function flash(editor, range) {
@@ -191,8 +200,9 @@ function activate(context) {
     vscode.window.onDidChangeTextEditorSelection(scheduleState),
     vscode.languages.onDidChangeDiagnostics(scheduleState),
     vscode.workspace.onDidChangeWorkspaceFolders(scheduleState),
+    vscode.window.onDidChangeWindowState(s => { if (s.focused) scheduleState(); }), // the window you switch to takes over
   );
-  heartbeat = setInterval(() => { if (vscode.window.state.focused) sendState(); }, 30000);
+  heartbeat = setInterval(sendState, 30000);
   retry();
 }
 

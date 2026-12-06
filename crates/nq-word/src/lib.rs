@@ -14,9 +14,9 @@ use windows::Win32::System::Variant::VARIANT;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct WordFix { pub page: u32, pub find: String, pub replace: String, pub why: String }
 
-/// The active document: its name and (1-based page number, page text) pairs.
+/// The active document: its name, full path (FullName) and (1-based page number, page text) pairs.
 #[derive(Clone, Debug, PartialEq)]
-pub struct WordDoc { pub name: String, pub pages: Vec<(u32, String)> }
+pub struct WordDoc { pub name: String, pub full_name: String, pub pages: Vec<(u32, String)> }
 
 const MAX_FIXES: usize = 25;
 const NOT_OPEN: &str = "Word isn't open.";
@@ -43,6 +43,7 @@ pub fn read_active(max_chars: usize) -> Result<WordDoc, String> {
     let _com = Com::init();
     let doc = active_doc()?;
     let name = text(&get(&doc, "Name")?);
+    let full_name = text(&get(&doc, "FullName")?);
     let end = int(&get(&doc, "Content.End")?)?;
     let (mut pages, mut left) = (Vec::new(), max_chars);
     for n in 1.. {
@@ -52,14 +53,21 @@ pub fn read_active(max_chars: usize) -> Result<WordDoc, String> {
         pages.push((n, page));
         if e >= end || left == 0 { break; }
     }
-    Ok(WordDoc { name, pages })
+    Ok(WordDoc { name, full_name, pages })
 }
 
+/// The end of apply_fixes' refusal when another document is active: nothing was changed, so the fixes can be kept.
+pub const NOT_ACTIVE: &str = "isn't the active document in Word anymore. Switch back to it and click Apply again.";
+
 /// Applies fixes to the active document as tracked changes; returns (applied, total).
-/// Never saves or closes anything.
-pub fn apply_fixes(fixes: &[WordFix]) -> Result<(usize, usize), String> {
+/// Refuses unless the active document is `full_name` (the one that was checked). Never saves or closes anything.
+pub fn apply_fixes(full_name: &str, fixes: &[WordFix]) -> Result<(usize, usize), String> {
     let _com = Com::init();
     let doc = active_doc()?;
+    if text(&get(&doc, "FullName")?) != full_name {
+        let name = full_name.rsplit(['\\', '/']).next().unwrap_or(full_name);
+        return Err(format!("{name} {NOT_ACTIVE}"));
+    }
     let was = bool::try_from(&get(&doc, "TrackRevisions")?).unwrap_or(false);
     put(&doc, "TrackRevisions", true.into())?;
     let (mut applied, mut busy) = (0, None);
@@ -70,7 +78,11 @@ pub fn apply_fixes(fixes: &[WordFix]) -> Result<(usize, usize), String> {
             Err(_) => {} // e.g. text over Word's 255-char Find limit: skip that fix
         }
     }
-    put(&doc, "TrackRevisions", was.into())?;
+    // Word may still be busy: keep trying to restore Track Changes for a while (each put retries for 2 s)
+    if !was && !(0..4).any(|_| put(&doc, "TrackRevisions", false.into()).is_ok()) {
+        let done = busy.unwrap_or_else(|| format!("Applied {applied} fix(es)."));
+        return Err(format!("{done} Track Changes was left on: turn it off on Word's Review tab."));
+    }
     busy.map_or(Ok((applied, fixes.len())), Err)
 }
 
@@ -82,19 +94,17 @@ pub fn fix_prompt(doc: &WordDoc) -> String {
 }
 
 /// Fixes from the AI reply: bare JSON, fenced, or wrapped in prose. Bad entries are dropped.
-pub fn parse_fixes(ai_reply: &str) -> Vec<WordFix> {
-    let json = match (ai_reply.find('{'), ai_reply.rfind('}')) {
-        (Some(a), Some(b)) if a < b => &ai_reply[a..=b],
-        _ => return Vec::new(),
-    };
-    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
-    let fixes = v["fixes"].as_array().into_iter().flatten().filter_map(|f| {
+/// None when the reply has no readable `fixes` array (prose, malformed or cut-off JSON).
+pub fn parse_fixes(ai_reply: &str) -> Option<Vec<WordFix>> {
+    let (a, b) = (ai_reply.find('{')?, ai_reply.rfind('}')?);
+    let v: serde_json::Value = serde_json::from_str(ai_reply.get(a..=b)?).ok()?;
+    let fixes = v["fixes"].as_array()?.iter().filter_map(|f| {
         let s = |k: &str| f[k].as_str().map(str::trim);
         let page = f["page"].as_u64().and_then(|p| u32::try_from(p).ok()).unwrap_or(1).max(1);
         let fix = WordFix { page, find: s("find")?.into(), replace: s("replace")?.into(), why: s("why").unwrap_or("").into() };
         (!fix.find.is_empty() && fix.find != fix.replace).then_some(fix)
     });
-    fixes.take(MAX_FIXES).collect()
+    Some(fixes.take(MAX_FIXES).collect())
 }
 
 fn apply_one(doc: &IDispatch, f: &WordFix) -> Result<bool, String> {
@@ -209,8 +219,8 @@ mod tests {
     use super::*;
 
     const FIX: &str = r#"{"fixes":[{"page":2,"find":" teh cat ","replace":"the cat","why":"Spelling"}]}"#;
-    fn want() -> Vec<WordFix> {
-        vec![WordFix { page: 2, find: "teh cat".into(), replace: "the cat".into(), why: "Spelling".into() }]
+    fn want() -> Option<Vec<WordFix>> {
+        Some(vec![WordFix { page: 2, find: "teh cat".into(), replace: "the cat".into(), why: "Spelling".into() }])
     }
 
     #[test]
@@ -223,23 +233,31 @@ mod tests {
     fn parses_prose_wrapped_json() { assert_eq!(parse_fixes(&format!("Sure! Here you go:\n{FIX}\nHope that helps.")), want()); }
 
     #[test]
-    fn garbage_and_bad_entries_give_nothing() {
+    fn unreadable_replies_are_none() {
+        let cut = r#"{"fixes":[{"page":1,"find":"a","replace":"b"},{"page":2,"fi"#;
+        for s in ["", "no json here", "{not json}", "}{", r#"{"fixes":"nope"}"#, r#"{"ok":true}"#, cut] {
+            assert_eq!(parse_fixes(s), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn no_fixes_and_bad_entries_give_empty() {
         let bad = r#"{"fixes":[{"page":1},{"find":"","replace":"x"},{"find":"same","replace":"same"},7]}"#;
-        for s in ["", "no json here", "{not json}", "}{", r#"{"fixes":"nope"}"#, bad] {
-            assert!(parse_fixes(s).is_empty(), "{s}");
+        for s in [r#"{"fixes":[]}"#, bad] {
+            assert_eq!(parse_fixes(s), Some(vec![]), "{s}");
         }
     }
 
     #[test]
     fn caps_at_25_and_defaults() {
         let many = format!(r#"{{"fixes":[{}]}}"#, vec![r#"{"find":"a","replace":"b"}"#; 40].join(","));
-        let f = parse_fixes(&many);
+        let f = parse_fixes(&many).unwrap();
         assert_eq!((f.len(), f[0].page, f[0].why.as_str()), (25, 1, ""));
     }
 
     #[test]
     fn prompt_lists_pages() {
-        let doc = WordDoc { name: "Essay.docx".into(), pages: vec![(1, "Hello".into()), (2, "World".into())] };
+        let doc = WordDoc { name: "Essay.docx".into(), full_name: r"C:\Docs\Essay.docx".into(), pages: vec![(1, "Hello".into()), (2, "World".into())] };
         assert_eq!(fix_prompt(&doc), "Document: Essay.docx\n\n--- page 1 ---\nHello\n\n--- page 2 ---\nWorld\n");
     }
 
